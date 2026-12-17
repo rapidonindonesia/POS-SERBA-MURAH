@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>POS Petshop Serba Murah</title>
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0f766e" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-800 select-none">
+
+  <!-- HALAMAN LOGIN -->
+  <div id="view-login" class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-sm rounded-2xl shadow-lg p-6">
+      <div class="text-center mb-6">
+        <div class="w-14 h-14 bg-teal-700 text-white rounded-2xl mx-auto flex items-center justify-center text-2xl font-bold">SM</div>
+        <h1 class="text-xl font-bold mt-3 text-teal-800">Petshop Serba Murah</h1>
+        <p class="text-xs text-slate-500">POS 5 Cabang • Offline-First PWA</p>
+      </div>
+      <form id="form-login" class="space-y-4">
+        <div>
+          <label class="text-xs font-semibold text-slate-600">Username</label>
+          <input id="login-user" type="text" required placeholder="kasir1 / owner"
+            class="w-full mt-1 px-3 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600" />
+        </div>
+        <div>
+          <label class="text-xs font-semibold text-slate-600">Password</label>
+          <input id="login-pass" type="password" required placeholder="••••••"
+            class="w-full mt-1 px-3 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600" />
+        </div>
+        <button id="btn-login" type="submit"
+          class="w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold py-3 rounded-xl">
+          Masuk
+        </button>
+      </form>
+      <p id="login-err" class="text-xs text-red-600 text-center mt-3 hidden"></p>
+    </div>
+  </div>
+
+  <!-- APLIKASI UTAMA -->
+  <div id="view-app" class="hidden min-h-screen flex flex-col">
+    <!-- TOP BAR -->
+    <header class="bg-teal-700 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-20 shadow">
+      <div>
+        <div id="hdr-cabang" class="font-bold text-sm leading-tight">Serba Murah</div>
+        <div id="hdr-user" class="text-[11px] text-teal-100">Kasir</div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-sync" onclick="App.syncNow()" class="text-xs bg-teal-800 px-2.5 py-1.5 rounded-lg flex items-center gap-1">
+          <span id="sync-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span id="sync-label">Sync</span>
+        </button>
+        <button onclick="App.connectPrinter()" class="text-xs bg-teal-800 px-2.5 py-1.5 rounded-lg">🖨️ BT</button>
+        <button onclick="App.logout()" class="text-xs bg-red-600 px-2.5 py-1.5 rounded-lg">Keluar</button>
+      </div>
+    </header>
+
+    <!-- NAVIGASI TAB -->
+    <nav class="bg-white border-b flex overflow-x-auto text-xs font-semibold sticky top-[52px] z-10">
+      <button onclick="App.switchTab('kasir')" data-tab="kasir" class="tab-btn flex-1 py-3 px-3 border-b-2 border-teal-700 text-teal-700 whitespace-nowrap">🛒 Kasir</button>
+      <button onclick="App.switchTab('shift')" data-tab="shift" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">💵 Shift</button>
+      <button onclick="App.switchTab('konversi')" data-tab="konversi" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📦 Pecah Karung</button>
+      <button onclick="App.switchTab('laporan')" data-tab="laporan" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📊 Laporan</button>
+      <button id="nav-master" onclick="App.switchTab('master')" data-tab="master" class="tab-btn hidden flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">⚙️ Master</button>
+    </nav>
+
+    <!-- KONTEN -->
+    <main class="flex-1 p-3 max-w-5xl w-full mx-auto pb-24">
+
+      <!-- TAB 1: KASIR -->
+      <section id="tab-kasir" class="tab-pane space-y-3">
+        <div id="shift-warning" class="hidden bg-amber-100 border border-amber-300 text-amber-900 p-3 rounded-xl text-xs flex justify-between items-center">
+          <span>Shift kasir belum dibuka.</span>
+          <button onclick="App.switchTab('shift')" class="bg-amber-600 text-white px-3 py-1 rounded-lg font-semibold">Buka Shift</button>
+        </div>
+
+        <input id="search-produk" type="search" placeholder="Cari nama produk atau kode..."
+          oninput="App.renderProduk()"
+          class="w-full px-3.5 py-2.5 bg-white border rounded-xl text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+
+        <div id="list-produk" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5"></div>
+
+        <!-- BAR KERANJANG MENGAMBANG -->
+        <div id="cart-bar" onclick="App.openCheckout()"
+          class="hidden fixed bottom-3 left-3 right-3 max-w-5xl mx-auto bg-teal-700 text-white px-4 py-3 rounded-2xl shadow-xl flex justify-between items-center cursor-pointer">
+          <div>
+            <div id="cart-count" class="text-xs text-teal-100">0 item</div>
+            <div id="cart-total" class="font-bold text-base">Rp 0</div>
+          </div>
+          <div class="bg-white text-teal-800 font-bold text-xs px-4 py-2 rounded-xl">Bayar →</div>
+        </div>
+      </section>
+
+      <!-- TAB 2: SHIFT -->
+      <section id="tab-shift" class="tab-pane hidden space-y-3">
+        <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
+          <h2 class="font-bold text-base">Manajemen Shift Kasir</h2>
+          <div id="shift-content"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: KONVERSI (PECAH KARUNG) -->
+      <section id="tab-konversi" class="tab-pane hidden space-y-3">
+        <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
+          <h2 class="font-bold text-base">Konversi Karungan ke Eceran</h2>
+          <div>
+            <label class="text-xs font-semibold text-slate-600">Pilih Aturan Konversi</label>
+            <select id="konv-select" onchange="App.updateKonvPreview()" class="w-full mt-1 px-3 py-2.5 border rounded-xl text-sm"></select>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-slate-600">Jumlah Karung Dipecah</label>
+            <input id="konv-qty" type="number" min="1" value="1" oninput="App.updateKonvPreview()"
+              class="w-full mt-1 px-3 py-2.5 border rounded-xl text-sm" />
+          </div>
+          <div id="konv-preview" class="bg-slate-50 p-3 rounded-xl text-xs text-slate-700"></div>
+          <div>
+            <label class="text-xs font-semibold text-slate-600">Catatan (Opsional)</label>
+            <input id="konv-catatan" type="text" placeholder="Contoh: Repack pagi"
+              class="w-full mt-1 px-3 py-2.5 border rounded-xl text-sm" />
+          </div>
+          <button onclick="App.submitKonversi()" class="w-full bg-teal-700 text-white font-semibold py-3 rounded-xl">
+            Simpan Log Konversi
+          </button>
+        </div>
+      </section>
+
+      <!-- TAB 4: LAPORAN -->
+      <section id="tab-laporan" class="tab-pane hidden space-y-3">
+        <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <select id="lap-tipe" onchange="App.toggleLapInput()" class="px-3 py-2 border rounded-xl text-xs font-semibold">
+              <option value="harian">Omzet Harian</option>
+              <option value="bulanan">Omzet Bulanan</option>
+              <option value="shift">Tutup Kasir (Shift)</option>
+            </select>
+            <select id="lap-cabang" class="px-3 py-2 border rounded-xl text-xs font-semibold hidden">
+              <option value="ALL">Semua Cabang</option>
+              <option value="CBG1">Serba Murah 1</option>
+              <option value="CBG2">Serba Murah 2</option>
+              <option value="CBG3">Serba Murah 3</option>
+              <option value="CBG4">Serba Murah 4</option>
+              <option value="CBG5">Serba Murah 5</option>
+            </select>
+            <input id="lap-tanggal" type="date" class="px-3 py-2 border rounded-xl text-xs" />
+            <input id="lap-bulan" type="month" class="px-3 py-2 border rounded-xl text-xs hidden" />
+          </div>
+          <button onclick="App.loadLaporan()" class="w-full bg-teal-700 text-white py-2.5 rounded-xl text-xs font-semibold">
+            Tampilkan Laporan
+          </button>
+        </div>
+        <div id="lap-result" class="space-y-2"></div>
+      </section>
+
+      <!-- TAB 5: MASTER PRODUK (OWNER) -->
+      <section id="tab-master" class="tab-pane hidden space-y-3">
+        <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
+          <h2 class="font-bold text-base">Tambah / Edit Produk & Harga 5 Cabang</h2>
+          <form id="form-produk" class="grid grid-cols-2 gap-2 text-xs">
+            <input id="mp-kode" placeholder="Kode (kosong = otomatis)" class="col-span-2 px-3 py-2 border rounded-xl" />
+            <input id="mp-nama" required placeholder="Nama Produk" class="col-span-2 px-3 py-2 border rounded-xl" />
+            <input id="mp-kat" placeholder="Kategori (Pakan Kucing)" class="px-3 py-2 border rounded-xl" />
+            <input id="mp-sat" placeholder="Satuan (Kg / Karung / Pcs)" class="px-3 py-2 border rounded-xl" />
+            <input id="mp-h1" type="number" required placeholder="Harga Cabang 1" class="px-3 py-2 border rounded-xl" />
+            <input id="mp-h2" type="number" required placeholder="Harga Cabang 2" class="px-3 py-2 border rounded-xl" />
+            <input id="mp-h3" type="number" required placeholder="Harga Cabang 3" class="px-3 py-2 border rounded-xl" />
+            <input id="mp-h4" type="number" required placeholder="Harga Cabang 4" class="px-3 py-2 border rounded-xl" />
+            <input id="mp-h5" type="number" required placeholder="Harga Cabang 5" class="col-span-2 px-3 py-2 border rounded-xl" />
+            <button type="submit" class="col-span-2 bg-teal-700 text-white py-2.5 rounded-xl font-semibold">
+              Simpan Master Produk
+            </button>
+          </form>
+        </div>
+        <div id="list-master-produk" class="space-y-2"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL CHECKOUT -->
+  <div id="modal-checkout" class="hidden fixed inset-0 bg-black/50 z-30 flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-4 max-h-[90vh] overflow-y-auto space-y-3">
+      <div class="flex justify-between items-center border-b pb-2">
+        <h3 class="font-bold text-base">Pembayaran</h3>
+        <button onclick="App.closeCheckout()" class="text-slate-400 text-xl">&times;</button>
+      </div>
+      <div id="checkout-items" class="space-y-2 text-xs max-h-40 overflow-y-auto"></div>
+
+      <div class="grid grid-cols-2 gap-2 text-xs border-t pt-2">
+        <select id="chk-diskon-tipe" onchange="App.recalcCheckout()" class="px-2.5 py-2 border rounded-xl">
+          <option value="NONE">Tanpa Diskon</option>
+          <option value="NOMINAL">Diskon Rp</option>
+          <option value="PERSEN">Diskon %</option>
+        </select>
+        <input id="chk-diskon-nilai" type="number" value="0" min="0" oninput="App.recalcCheckout()"
+          class="px-2.5 py-2 border rounded-xl" placeholder="Nilai diskon" />
+      </div>
+
+      <div class="bg-slate-50 p-3 rounded-xl text-xs space-y-1">
+        <div class="flex justify-between"><span>Subtotal</span><span id="chk-sub">Rp 0</span></div>
+        <div class="flex justify-between text-red-600"><span>Diskon</span><span id="chk-disc">Rp 0</span></div>
+        <div class="flex justify-between font-bold text-base text-teal-800 pt-1 border-t">
+          <span>Total Bayar</span><span id="chk-grand">Rp 0</span>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2 text-xs">
+        <button type="button" onclick="App.setMetode('TUNAI')" data-m="TUNAI" class="metode-btn py-2 rounded-xl border-2 border-teal-700 bg-teal-50 font-bold">TUNAI</button>
+        <button type="button" onclick="App.setMetode('QRIS')" data-m="QRIS" class="metode-btn py-2 rounded-xl border font-semibold">QRIS</button>
+        <button type="button" onclick="App.setMetode('TRANSFER')" data-m="TRANSFER" class="metode-btn py-2 rounded-xl border font-semibold">TRANSFER</button>
+      </div>
+
+      <div id="box-tunai">
+        <label class="text-xs font-semibold text-slate-600">Uang Diterima (Rp)</label>
+        <input id="chk-bayar" type="number" oninput="App.recalcCheckout()"
+          class="w-full mt-1 px-3 py-2.5 border rounded-xl text-base font-bold" />
+        <div class="flex justify-between text-xs mt-1">
+          <span>Kembalian:</span>
+          <span id="chk-kembali" class="font-bold text-teal-700">Rp 0</span>
+        </div>
+      </div>
+
+      <button onclick="App.processCheckout()" class="w-full bg-teal-700 text-white font-bold py-3 rounded-xl">
+        Selesai & Cetak Struk 58mm
+      </button>
+    </div>
+  </div>
+
+  <script src="./db.js"></script>
+  <script src="./printer.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

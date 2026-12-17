@@ -1,0 +1,608 @@
+const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbwyW3s372kZss2xeq1zDnzHVRvSYmSv6Qs0NQWt-2HRoWbPhwXnmD3zlx0yDNR5Ujvh/exec';
+
+const App = {
+  state: {
+    token: null,
+    user: null,
+    cabang: null,
+    produk: [],
+    konversi: [],
+    cart: [],
+    activeShift: null,
+    metodeBayar: 'TUNAI'
+  },
+
+  async init() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    await LocalDB.init();
+
+    // Set default tanggal laporan hari ini
+    const today = new Date().toISOString().slice(0, 10);
+    document.getElementById('lap-tanggal').value = today;
+    document.getElementById('lap-bulan').value = today.slice(0, 7);
+
+    // Event listener login & master produk
+    document.getElementById('form-login').addEventListener('submit', (e) => { e.preventDefault(); this.login(); });
+    document.getElementById('form-produk').addEventListener('submit', (e) => { e.preventDefault(); this.saveProduk(); });
+
+    // Auto-sync saat internet kembali online
+    window.addEventListener('online', () => this.syncNow());
+
+    // Cek sesi tersimpan
+    const savedSession = await LocalDB.getKV('session');
+    if (savedSession && savedSession.token) {
+      this.state.token = savedSession.token;
+      this.state.user = savedSession.user;
+      this.state.cabang = savedSession.cabang;
+      await this.enterApp();
+    }
+  },
+
+  async apiCall(action, extra = {}) {
+    // Gunakan text/plain agar tidak kena CORS preflight di GAS
+    const res = await fetch(GAS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, token: this.state.token, ...extra })
+    });
+    const data = await res.json();
+    if (data.status === 'unauthorized') {
+      alert('Sesi habis, silakan login ulang.');
+      this.logout();
+      throw new Error('Unauthorized');
+    }
+    return data;
+  },
+
+  async login() {
+    const username = document.getElementById('login-user').value.trim();
+    const password = document.getElementById('login-pass').value;
+    const errEl = document.getElementById('login-err');
+    const btn = document.getElementById('btn-login');
+
+    errEl.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Memeriksa...';
+
+    try {
+      const res = await this.apiCall('login', { username, password });
+      if (res.status !== 'ok') throw new Error(res.message || 'Login gagal');
+
+      this.state.token = res.token;
+      this.state.user = res.user;
+      this.state.cabang = res.cabang;
+      await LocalDB.setKV('session', { token: res.token, user: res.user, cabang: res.cabang });
+      await this.enterApp();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Masuk';
+    }
+  },
+
+  async logout() {
+    await LocalDB.setKV('session', null);
+    location.reload();
+  },
+
+  async enterApp() {
+    document.getElementById('view-login').classList.add('hidden');
+    document.getElementById('view-app').classList.remove('hidden');
+
+    const u = this.state.user;
+    document.getElementById('hdr-cabang').textContent = this.state.cabang ? this.state.cabang.nama_cabang : 'PUSAT (OWNER)';
+    document.getElementById('hdr-user').textContent = `${u.nama_lengkap} (${u.role})`;
+
+    if (u.role === 'OWNER') {
+      document.getElementById('nav-master').classList.remove('hidden');
+      document.getElementById('lap-cabang').classList.remove('hidden');
+    }
+
+    // 1. Load cepat dari IndexedDB dulu (Instan < 50ms)
+    this.state.produk = (await LocalDB.getKV('produk')) || [];
+    this.state.konversi = (await LocalDB.getKV('konversi')) || [];
+    this.state.activeShift = (await LocalDB.getKV('activeShift')) || null;
+
+    this.renderProduk();
+    this.renderShift();
+    this.renderKonversiOptions();
+    this.renderMasterProduk();
+    this.updateSyncBadge();
+
+    // 2. Cek versi App_Meta di background (hanya download ulang jika versi berubah)
+    if (navigator.onLine) {
+      this.checkAndRefreshMaster();
+      this.syncNow();
+    }
+  },
+
+  async checkAndRefreshMaster() {
+    try {
+      const localMeta = (await LocalDB.getKV('meta')) || {};
+      const res = await this.apiCall('checkMeta');
+      if (res.status !== 'ok') return;
+
+      const changed =
+        !this.state.produk.length ||
+        localMeta.produk_version !== res.meta.produk_version ||
+        localMeta.konversi_version !== res.meta.konversi_version;
+
+      if (changed) {
+        const master = await this.apiCall('getMasterData');
+        if (master.status === 'ok') {
+          this.state.produk = master.produk;
+          this.state.konversi = master.konversi;
+          await LocalDB.setKV('produk', master.produk);
+          await LocalDB.setKV('konversi', master.konversi);
+          await LocalDB.setKV('meta', master.meta);
+          this.renderProduk();
+          this.renderKonversiOptions();
+          this.renderMasterProduk();
+        }
+      }
+    } catch (e) { console.warn('Skip meta check:', e); }
+  },
+
+  switchTab(tab) {
+    document.querySelectorAll('.tab-pane').forEach(el => el.classList.add('hidden'));
+    document.getElementById('tab-' + tab).classList.remove('hidden');
+    document.querySelectorAll('.tab-btn').forEach(b => {
+      const active = b.dataset.tab === tab;
+      b.classList.toggle('border-teal-700', active);
+      b.classList.toggle('text-teal-700', active);
+      b.classList.toggle('border-transparent', !active);
+      b.classList.toggle('text-slate-500', !active);
+    });
+  },
+
+  // --- KASIR ---
+  renderProduk() {
+    const q = (document.getElementById('search-produk').value || '').toLowerCase();
+    const list = this.state.produk.filter(p =>
+      p.status === 'AKTIF' &&
+      (p.nama_produk.toLowerCase().includes(q) || p.kode_produk.toLowerCase().includes(q))
+    );
+
+    const warn = document.getElementById('shift-warning');
+    if (!this.state.activeShift && this.state.user.role === 'KASIR') warn.classList.remove('hidden');
+    else warn.classList.add('hidden');
+
+    const el = document.getElementById('list-produk');
+    el.innerHTML = list.map(p => {
+      const harga = p.harga !== undefined ? p.harga : (p.harga_cbg1 || 0);
+      return `
+        <div onclick="App.addToCart('${p.kode_produk}')" class="bg-white p-3 rounded-xl shadow-sm border active:scale-95 transition cursor-pointer">
+          <div class="text-[10px] text-slate-400">${p.kode_produk} • ${p.satuan}</div>
+          <div class="font-semibold text-xs mt-0.5 line-clamp-2 min-h-[32px]">${p.nama_produk}</div>
+          <div class="text-teal-700 font-bold text-sm mt-2">Rp ${ThermalPrinter.formatRp(harga)}</div>
+        </div>
+      `;
+    }).join('') || '<div class="col-span-full text-center text-xs text-slate-400 py-8">Produk tidak ditemukan</div>';
+  },
+
+  addToCart(kode) {
+    if (!this.state.activeShift && this.state.user.role === 'KASIR') {
+      alert('Buka Shift terlebih dahulu sebelum transaksi.');
+      this.switchTab('shift');
+      return;
+    }
+    const p = this.state.produk.find(x => x.kode_produk === kode);
+    if (!p) return;
+    const harga = p.harga !== undefined ? p.harga : (p.harga_cbg1 || 0);
+    const ex = this.state.cart.find(c => c.kode_produk === kode);
+    if (ex) ex.qty++;
+    else this.state.cart.push({ kode_produk: p.kode_produk, nama_produk: p.nama_produk, satuan: p.satuan, harga_satuan: harga, qty: 1 });
+    this.updateCartBar();
+  },
+
+  updateCartBar() {
+    const bar = document.getElementById('cart-bar');
+    if (!this.state.cart.length) { bar.classList.add('hidden'); return; }
+    bar.classList.remove('hidden');
+    const qty = this.state.cart.reduce((s, i) => s + i.qty, 0);
+    const total = this.state.cart.reduce((s, i) => s + (i.qty * i.harga_satuan), 0);
+    document.getElementById('cart-count').textContent = `${qty} item`;
+    document.getElementById('cart-total').textContent = `Rp ${ThermalPrinter.formatRp(total)}`;
+  },
+
+  openCheckout() {
+    document.getElementById('modal-checkout').classList.remove('hidden');
+    this.renderCheckoutItems();
+    this.setMetode('TUNAI');
+    this.recalcCheckout();
+  },
+
+  closeCheckout() {
+    document.getElementById('modal-checkout').classList.add('hidden');
+  },
+
+  renderCheckoutItems() {
+    document.getElementById('checkout-items').innerHTML = this.state.cart.map((c, idx) => `
+      <div class="flex justify-between items-center bg-slate-50 p-2 rounded-lg">
+        <div>
+          <div class="font-semibold">${c.nama_produk}</div>
+          <div class="text-slate-500">Rp ${ThermalPrinter.formatRp(c.harga_satuan)}</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="App.qtyCart(${idx}, -1)" class="w-6 h-6 bg-slate-200 rounded font-bold">-</button>
+          <span class="font-bold w-5 text-center">${c.qty}</span>
+          <button onclick="App.qtyCart(${idx}, 1)" class="w-6 h-6 bg-teal-600 text-white rounded font-bold">+</button>
+        </div>
+      </div>
+    `).join('');
+  },
+
+  qtyCart(idx, delta) {
+    this.state.cart[idx].qty += delta;
+    if (this.state.cart[idx].qty <= 0) this.state.cart.splice(idx, 1);
+    this.updateCartBar();
+    if (!this.state.cart.length) { this.closeCheckout(); return; }
+    this.renderCheckoutItems();
+    this.recalcCheckout();
+  },
+
+  setMetode(m) {
+    this.state.metodeBayar = m;
+    document.querySelectorAll('.metode-btn').forEach(b => {
+      const act = b.dataset.m === m;
+      b.classList.toggle('border-teal-700', act);
+      b.classList.toggle('bg-teal-50', act);
+      b.classList.toggle('border-2', act);
+    });
+    document.getElementById('box-tunai').classList.toggle('hidden', m !== 'TUNAI');
+    this.recalcCheckout();
+  },
+
+  recalcCheckout() {
+    const subtotal = this.state.cart.reduce((s, i) => s + (i.qty * i.harga_satuan), 0);
+    const tipe = document.getElementById('chk-diskon-tipe').value;
+    const nilai = Number(document.getElementById('chk-diskon-nilai').value) || 0;
+    let diskon = 0;
+    if (tipe === 'NOMINAL') diskon = Math.min(subtotal, nilai);
+    else if (tipe === 'PERSEN') diskon = Math.round(subtotal * (Math.min(100, nilai) / 100));
+
+    const grand = Math.max(0, subtotal - diskon);
+    document.getElementById('chk-sub').textContent = 'Rp ' + ThermalPrinter.formatRp(subtotal);
+    document.getElementById('chk-disc').textContent = '-Rp ' + ThermalPrinter.formatRp(diskon);
+    document.getElementById('chk-grand').textContent = 'Rp ' + ThermalPrinter.formatRp(grand);
+
+    const bayarInput = document.getElementById('chk-bayar');
+    if (this.state.metodeBayar !== 'TUNAI') bayarInput.value = grand;
+    const bayar = Number(bayarInput.value) || 0;
+    const kembali = Math.max(0, bayar - grand);
+    document.getElementById('chk-kembali').textContent = 'Rp ' + ThermalPrinter.formatRp(kembali);
+    return { subtotal, tipe, nilai, diskon, grand, bayar, kembali };
+  },
+
+  async processCheckout() {
+    const calc = this.recalcCheckout();
+    if (this.state.metodeBayar === 'TUNAI' && calc.bayar < calc.grand) {
+      alert('Uang tunai kurang dari total bayar.');
+      return;
+    }
+
+    const now = new Date();
+    const tgl = now.toISOString().slice(0, 10);
+    const wkt = now.toTimeString().slice(0, 8);
+    const cbg = this.state.user.kode_cabang === 'ALL' ? 'CBG1' : this.state.user.kode_cabang;
+    const rand = Math.random().toString(36).substring(2, 5).toUpperCase();
+    const idTrx = `${cbg}-${tgl.replace(/-/g, '')}-${wkt.replace(/:/g, '')}-${rand}`;
+    const noInv = `${cbg.replace('CBG', 'SM')}/${tgl.slice(2).replace(/-/g, '')}/${rand}`;
+
+    const trx = {
+      id_transaksi: idTrx,
+      no_invoice: noInv,
+      tanggal: tgl,
+      waktu: wkt,
+      shift_id: this.state.activeShift ? this.state.activeShift.shift_id : '',
+      kasir: this.state.user.nama_lengkap,
+      subtotal: calc.subtotal,
+      diskon_tipe: calc.tipe,
+      diskon_nilai: calc.nilai,
+      diskon_nominal: calc.diskon,
+      grand_total: calc.grand,
+      metode_bayar: this.state.metodeBayar,
+      bayar: this.state.metodeBayar === 'TUNAI' ? calc.bayar : calc.grand,
+      kembalian: this.state.metodeBayar === 'TUNAI' ? calc.kembali : 0,
+      status: 'SELESAI',
+      items: this.state.cart.map(i => ({ ...i, subtotal_item: i.qty * i.harga_satuan }))
+    };
+
+    // Simpan ke antrean IndexedDB (Offline-First!)
+    await LocalDB.put('queue_trx', trx);
+
+    // Update akumulasi shift aktif secara lokal
+    if (this.state.activeShift) {
+      const sh = this.state.activeShift;
+      if (trx.metode_bayar === 'TUNAI') sh.omzet_tunai += trx.grand_total;
+      else if (trx.metode_bayar === 'QRIS') sh.omzet_qris += trx.grand_total;
+      else if (trx.metode_bayar === 'TRANSFER') sh.omzet_transfer += trx.grand_total;
+      sh.total_omzet += trx.grand_total;
+      sh.total_diskon += trx.diskon_nominal;
+      sh.jumlah_trx += 1;
+      await LocalDB.setKV('activeShift', sh);
+      await LocalDB.put('queue_shift', sh);
+      this.renderShift();
+    }
+
+    // Cetak Struk Thermal 58mm
+    try { await ThermalPrinter.print(trx, this.state.cabang); } catch (e) { console.warn('Print skip:', e); }
+
+    // Reset keranjang & sync di background
+    this.state.cart = [];
+    this.updateCartBar();
+    this.closeCheckout();
+    this.updateSyncBadge();
+    if (navigator.onLine) this.syncNow();
+  },
+
+  // --- SHIFT ---
+  renderShift() {
+    const el = document.getElementById('shift-content');
+    const sh = this.state.activeShift;
+    if (!sh) {
+      el.innerHTML = `
+        <div class="space-y-3 text-xs">
+          <p class="text-slate-500">Belum ada shift aktif. Masukkan modal awal kas di laci untuk memulai.</p>
+          <input id="shf-modal" type="number" value="0" placeholder="Modal Awal (Rp)" class="w-full px-3 py-2.5 border rounded-xl text-sm" />
+          <button onclick="App.openShift()" class="w-full bg-teal-700 text-white font-semibold py-3 rounded-xl">Buka Shift Sekarang</button>
+        </div>`;
+    } else {
+      const ekspektasiTunai = sh.modal_awal + sh.omzet_tunai;
+      el.innerHTML = `
+        <div class="space-y-2 text-xs">
+          <div class="bg-teal-50 p-3 rounded-xl space-y-1">
+            <div class="font-bold text-teal-800">${sh.shift_id} (${sh.status})</div>
+            <div>Kasir: <b>${sh.kasir}</b> • Buka: ${sh.waktu_buka.slice(11, 19)}</div>
+            <div class="grid grid-cols-2 gap-1 pt-2 border-t mt-2">
+              <span>Modal Awal:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.modal_awal)}</span>
+              <span>Omzet Tunai:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_tunai)}</span>
+              <span>Omzet QRIS:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_qris)}</span>
+              <span>Omzet Transfer:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_transfer)}</span>
+              <span class="font-bold">Total Omzet (${sh.jumlah_trx} trx):</span><span class="text-right font-bold text-teal-700">Rp ${ThermalPrinter.formatRp(sh.total_omzet)}</span>
+              <span class="font-bold">Ekspektasi Tunai Laci:</span><span class="text-right font-bold">Rp ${ThermalPrinter.formatRp(ekspektasiTunai)}</span>
+            </div>
+          </div>
+          <input id="shf-fisik" type="number" placeholder="Total Uang Tunai Fisik di Laci (Rp)" class="w-full px-3 py-2.5 border rounded-xl text-sm" />
+          <input id="shf-catatan" type="text" placeholder="Catatan (jika ada selisih)" class="w-full px-3 py-2.5 border rounded-xl text-sm" />
+          <button onclick="App.closeShift()" class="w-full bg-red-600 text-white font-semibold py-3 rounded-xl">Tutup Shift & Kirim Laporan</button>
+        </div>`;
+    }
+  },
+
+  async openShift() {
+    const now = new Date();
+    const cbg = this.state.user.kode_cabang === 'ALL' ? 'CBG1' : this.state.user.kode_cabang;
+    const sh = {
+      shift_id: `SHF-${cbg}-${now.toISOString().slice(2, 10).replace(/-/g, '')}-${now.toTimeString().slice(0, 5).replace(':', '')}`,
+      tanggal: now.toISOString().slice(0, 10),
+      kasir: this.state.user.nama_lengkap,
+      waktu_buka: now.toISOString(),
+      waktu_tutup: '',
+      modal_awal: Number(document.getElementById('shf-modal').value) || 0,
+      omzet_tunai: 0, omzet_qris: 0, omzet_transfer: 0,
+      total_omzet: 0, total_diskon: 0, jumlah_trx: 0,
+      tunai_fisik: 0, selisih_tunai: 0, status: 'OPEN', catatan: ''
+    };
+    this.state.activeShift = sh;
+    await LocalDB.setKV('activeShift', sh);
+    await LocalDB.put('queue_shift', sh);
+    this.renderShift();
+    this.renderProduk();
+    this.updateSyncBadge();
+    if (navigator.onLine) this.syncNow();
+  },
+
+  async closeShift() {
+    const sh = this.state.activeShift;
+    if (!sh) return;
+    const fisik = Number(document.getElementById('shf-fisik').value) || 0;
+    sh.tunai_fisik = fisik;
+    sh.selisih_tunai = fisik - (sh.modal_awal + sh.omzet_tunai);
+    sh.waktu_tutup = new Date().toISOString();
+    sh.status = 'CLOSED';
+    sh.catatan = document.getElementById('shf-catatan').value || '';
+
+    await LocalDB.put('queue_shift', sh);
+    await LocalDB.setKV('activeShift', null);
+    this.state.activeShift = null;
+    this.renderShift();
+    this.updateSyncBadge();
+    if (navigator.onLine) await this.syncNow();
+    alert('Shift berhasil ditutup.');
+  },
+
+  // --- KONVERSI ---
+  renderKonversiOptions() {
+    const sel = document.getElementById('konv-select');
+    sel.innerHTML = this.state.konversi.map(k => {
+      const pAsal = this.state.produk.find(p => p.kode_produk === k.kode_produk_asal);
+      const pHasil = this.state.produk.find(p => p.kode_produk === k.kode_produk_hasil);
+      return `<option value="${k.id_konversi}">${pAsal ? pAsal.nama_produk : k.kode_produk_asal} → ${pHasil ? pHasil.nama_produk : k.kode_produk_hasil} (x${k.rasio_hasil})</option>`;
+    }).join('') || '<option value="">Belum ada aturan konversi</option>';
+    this.updateKonvPreview();
+  },
+
+  updateKonvPreview() {
+    const id = document.getElementById('konv-select').value;
+    const qty = Number(document.getElementById('konv-qty').value) || 0;
+    const k = this.state.konversi.find(x => x.id_konversi === id);
+    const el = document.getElementById('konv-preview');
+    if (!k) { el.textContent = '-'; return; }
+    const pHasil = this.state.produk.find(p => p.kode_produk === k.kode_produk_hasil);
+    el.innerHTML = `Hasil konversi: <b>${qty * k.rasio_hasil} ${pHasil ? pHasil.satuan : ''} ${pHasil ? pHasil.nama_produk : k.kode_produk_hasil}</b>`;
+  },
+
+  async submitKonversi() {
+    const id = document.getElementById('konv-select').value;
+    const qty = Number(document.getElementById('konv-qty').value) || 0;
+    const k = this.state.konversi.find(x => x.id_konversi === id);
+    if (!k || qty <= 0) return alert('Pilih aturan konversi dan jumlah valid.');
+
+    const pAsal = this.state.produk.find(p => p.kode_produk === k.kode_produk_asal);
+    const pHasil = this.state.produk.find(p => p.kode_produk === k.kode_produk_hasil);
+    const now = new Date();
+    const cbg = this.state.user.kode_cabang === 'ALL' ? 'CBG1' : this.state.user.kode_cabang;
+
+    const log = {
+      id_log: `LOG-${cbg}-${Date.now()}`,
+      tanggal: now.toISOString().slice(0, 10),
+      waktu: now.toTimeString().slice(0, 8),
+      kasir: this.state.user.nama_lengkap,
+      kode_produk_asal: k.kode_produk_asal,
+      nama_produk_asal: pAsal ? pAsal.nama_produk : k.kode_produk_asal,
+      qty_asal: qty,
+      kode_produk_hasil: k.kode_produk_hasil,
+      nama_produk_hasil: pHasil ? pHasil.nama_produk : k.kode_produk_hasil,
+      qty_hasil: qty * k.rasio_hasil,
+      catatan: document.getElementById('konv-catatan').value || ''
+    };
+
+    await LocalDB.put('queue_konversi', log);
+    document.getElementById('konv-catatan').value = '';
+    this.updateSyncBadge();
+    if (navigator.onLine) this.syncNow();
+    alert('Log konversi tersimpan!');
+  },
+
+  // --- LAPORAN ---
+  toggleLapInput() {
+    const tipe = document.getElementById('lap-tipe').value;
+    document.getElementById('lap-tanggal').classList.toggle('hidden', tipe === 'bulanan');
+    document.getElementById('lap-bulan').classList.toggle('hidden', tipe !== 'bulanan');
+  },
+
+  async loadLaporan() {
+    if (!navigator.onLine) return alert('Laporan membutuhkan koneksi internet.');
+    const tipe = document.getElementById('lap-tipe').value;
+    const kode_cabang = document.getElementById('lap-cabang').value;
+    const tanggal = document.getElementById('lap-tanggal').value;
+    const bulan = document.getElementById('lap-bulan').value;
+    const el = document.getElementById('lap-result');
+    el.innerHTML = '<div class="text-center text-xs py-6 text-slate-400">Memuat laporan...</div>';
+
+    const res = await this.apiCall('getLaporan', { payload: { tipe, kode_cabang, tanggal, bulan } });
+    if (res.status !== 'ok') { el.innerHTML = `<div class="text-red-600 text-xs">${res.message}</div>`; return; }
+
+    if (tipe === 'shift') {
+      el.innerHTML = res.data.map(s => `
+        <div class="bg-white p-3 rounded-xl shadow-sm text-xs space-y-1">
+          <div class="flex justify-between font-bold"><span>${s.nama_cabang} • ${s.kasir}</span><span class="text-teal-700">${s.status}</span></div>
+          <div class="text-slate-400">${s.shift_id} (${s.tanggal})</div>
+          <div class="grid grid-cols-3 gap-1 pt-1 border-t">
+            <div>Tunai: <b>${ThermalPrinter.formatRp(s.omzet_tunai)}</b></div>
+            <div>QRIS: <b>${ThermalPrinter.formatRp(s.omzet_qris)}</b></div>
+            <div>Trf: <b>${ThermalPrinter.formatRp(s.omzet_transfer)}</b></div>
+          </div>
+          <div class="flex justify-between pt-1 border-t">
+            <span>Total Omzet: <b>Rp ${ThermalPrinter.formatRp(s.total_omzet)}</b></span>
+            <span>Selisih: <b class="${s.selisih_tunai < 0 ? 'text-red-600' : 'text-teal-700'}">Rp ${ThermalPrinter.formatRp(s.selisih_tunai)}</b></span>
+          </div>
+        </div>
+      `).join('') || '<div class="text-center text-xs py-6 text-slate-400">Tidak ada data shift</div>';
+    } else {
+      el.innerHTML = res.data.map(r => `
+        <div class="bg-white p-3 rounded-xl shadow-sm text-xs space-y-1">
+          <div class="flex justify-between font-bold text-sm"><span>${r.nama_cabang}</span><span class="text-teal-700">Rp ${ThermalPrinter.formatRp(r.total_omzet)}</span></div>
+          <div class="text-slate-400">Periode: ${r.periode} • ${r.jumlah_trx} transaksi</div>
+          <div class="grid grid-cols-3 gap-1 pt-1 border-t">
+            <div>Tunai: <b>${ThermalPrinter.formatRp(r.omzet_tunai)}</b></div>
+            <div>QRIS: <b>${ThermalPrinter.formatRp(r.omzet_qris)}</b></div>
+            <div>Transfer: <b>${ThermalPrinter.formatRp(r.omzet_transfer)}</b></div>
+          </div>
+        </div>
+      `).join('') || '<div class="text-center text-xs py-6 text-slate-400">Tidak ada data</div>';
+    }
+  },
+
+  // --- MASTER PRODUK (OWNER) ---
+  renderMasterProduk() {
+    if (this.state.user?.role !== 'OWNER') return;
+    document.getElementById('list-master-produk').innerHTML = this.state.produk.map(p => `
+      <div onclick="App.editProduk('${p.kode_produk}')" class="bg-white p-3 rounded-xl shadow-sm text-xs cursor-pointer">
+        <div class="font-bold">${p.kode_produk} — ${p.nama_produk}</div>
+        <div class="text-slate-500 mt-1">
+          SM1: ${ThermalPrinter.formatRp(p.harga_cbg1)} | SM2: ${ThermalPrinter.formatRp(p.harga_cbg2)} | SM3: ${ThermalPrinter.formatRp(p.harga_cbg3)} | SM4: ${ThermalPrinter.formatRp(p.harga_cbg4)} | SM5: ${ThermalPrinter.formatRp(p.harga_cbg5)}
+        </div>
+      </div>
+    `).join('');
+  },
+
+  editProduk(kode) {
+    const p = this.state.produk.find(x => x.kode_produk === kode);
+    if (!p) return;
+    document.getElementById('mp-kode').value = p.kode_produk;
+    document.getElementById('mp-nama').value = p.nama_produk;
+    document.getElementById('mp-kat').value = p.kategori;
+    document.getElementById('mp-sat').value = p.satuan;
+    document.getElementById('mp-h1').value = p.harga_cbg1;
+    document.getElementById('mp-h2').value = p.harga_cbg2;
+    document.getElementById('mp-h3').value = p.harga_cbg3;
+    document.getElementById('mp-h4').value = p.harga_cbg4;
+    document.getElementById('mp-h5').value = p.harga_cbg5;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  },
+
+  async saveProduk() {
+    const payload = {
+      kode_produk: document.getElementById('mp-kode').value.trim(),
+      nama_produk: document.getElementById('mp-nama').value.trim(),
+      kategori: document.getElementById('mp-kat').value.trim(),
+      satuan: document.getElementById('mp-sat').value.trim(),
+      harga_cbg1: document.getElementById('mp-h1').value,
+      harga_cbg2: document.getElementById('mp-h2').value,
+      harga_cbg3: document.getElementById('mp-h3').value,
+      harga_cbg4: document.getElementById('mp-h4').value,
+      harga_cbg5: document.getElementById('mp-h5').value
+    };
+    const res = await this.apiCall('saveProduk', { payload });
+    if (res.status === 'ok') {
+      alert('Produk tersimpan: ' + res.kode_produk);
+      document.getElementById('form-produk').reset();
+      await this.checkAndRefreshMaster();
+    } else alert(res.message);
+  },
+
+  // --- SYNC ENGINE & PRINTER ---
+  async updateSyncBadge() {
+    const t = await LocalDB.getAll('queue_trx');
+    const s = await LocalDB.getAll('queue_shift');
+    const k = await LocalDB.getAll('queue_konversi');
+    const pending = t.length + s.length + k.length;
+    document.getElementById('sync-label').textContent = pending > 0 ? `Sync (${pending})` : 'Synced';
+    document.getElementById('sync-dot').className = `w-2 h-2 rounded-full ${pending > 0 ? 'bg-amber-400' : 'bg-emerald-400'}`;
+  },
+
+  async syncNow() {
+    if (!navigator.onLine) return;
+    const transactions = await LocalDB.getAll('queue_trx');
+    const shifts = await LocalDB.getAll('queue_shift');
+    const konversi = await LocalDB.getAll('queue_konversi');
+    if (!transactions.length && !shifts.length && !konversi.length) return;
+
+    try {
+      const res = await this.apiCall('syncBatch', { payload: { transactions, shifts, konversi } });
+      if (res.status === 'ok') {
+        for (const id of res.synced.transactions) await LocalDB.del('queue_trx', id);
+        for (const id of res.synced.shifts) await LocalDB.del('queue_shift', id);
+        for (const id of res.synced.konversi) await LocalDB.del('queue_konversi', id);
+        this.updateSyncBadge();
+      }
+    } catch (e) { console.warn('Sync pending:', e); }
+  },
+
+  async connectPrinter() {
+    try {
+      const name = await ThermalPrinter.connect();
+      alert('Terhubung ke printer: ' + name);
+    } catch (e) {
+      alert(e.message + '\n\nJika memakai printer Bluetooth Classic, install aplikasi RawBT dari Play Store lalu cetak langsung.');
+    }
+  }
+};
+
+window.addEventListener('DOMContentLoaded', () => App.init());
