@@ -62,6 +62,7 @@
     <!-- NAVIGASI TAB -->
     <nav class="bg-white border-b flex overflow-x-auto text-xs font-semibold sticky top-[52px] z-10">
       <button onclick="App.switchTab('kasir')" data-tab="kasir" class="tab-btn flex-1 py-3 px-3 border-b-2 border-teal-700 text-teal-700 whitespace-nowrap">🛒 Kasir</button>
+      <button onclick="App.switchTab('riwayat')" data-tab="riwayat" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">🧾 Riwayat</button>
       <button onclick="App.switchTab('shift')" data-tab="shift" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">💵 Shift</button>
       <button onclick="App.switchTab('konversi')" data-tab="konversi" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📦 Pecah Karung</button>
       <button onclick="App.switchTab('laporan')" data-tab="laporan" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📊 Laporan</button>
@@ -69,7 +70,7 @@
     </nav>
 
     <!-- KONTEN -->
-    <main class="flex-1 p-3 max-w-5xl w-full mx-auto pb-24">
+    <main class="flex-1 p-3 max-w-5xl w-full mx-auto">
 
       <!-- TAB 1: KASIR -->
       <section id="tab-kasir" class="tab-pane space-y-3">
@@ -86,7 +87,7 @@
 
         <!-- BAR KERANJANG MENGAMBANG -->
         <div id="cart-bar" onclick="App.openCheckout()"
-          class="hidden fixed bottom-3 left-3 right-3 max-w-5xl mx-auto bg-teal-700 text-white px-4 py-3 rounded-2xl shadow-xl flex justify-between items-center cursor-pointer">
+          class="hidden fixed bottom-3 left-3 right-3 max-w-5xl mx-auto bg-teal-700 text-white px-4 py-3 rounded-2xl shadow-xl flex justify-between items-center cursor-pointer z-20">
           <div>
             <div id="cart-count" class="text-xs text-teal-100">0 item</div>
             <div id="cart-total" class="font-bold text-base">Rp 0</div>
@@ -95,7 +96,36 @@
         </div>
       </section>
 
-      <!-- TAB 2: SHIFT -->
+      <!-- TAB 2: RIWAYAT TRANSAKSI & INVOICE (BARU) -->
+      <section id="tab-riwayat" class="tab-pane hidden space-y-3">
+        <div class="bg-white p-4 rounded-2xl shadow-sm space-y-2.5">
+          <div class="flex justify-between items-center">
+            <h2 class="font-bold text-base">Riwayat Transaksi &amp; Invoice</h2>
+            <span id="riw-source-badge" class="text-[10px] bg-teal-100 text-teal-800 px-2 py-0.5 rounded-full font-semibold">Lokal (Offline)</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <input id="riw-tanggal" type="date" class="px-3 py-2 border rounded-xl text-xs" />
+            <select id="riw-cabang" class="px-3 py-2 border rounded-xl text-xs font-semibold hidden">
+              <option value="CBG1">Serba Murah 1</option>
+              <option value="CBG2">Serba Murah 2</option>
+              <option value="CBG3">Serba Murah 3</option>
+              <option value="CBG4">Serba Murah 4</option>
+              <option value="CBG5">Serba Murah 5</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="App.renderRiwayatLokal()" class="bg-slate-200 text-slate-800 py-2 rounded-xl text-xs font-semibold">
+              📱 Riwayat Lokal
+            </button>
+            <button onclick="App.loadRiwayatServer()" class="bg-teal-700 text-white py-2 rounded-xl text-xs font-semibold">
+              ☁️ Cari di Server
+            </button>
+          </div>
+        </div>
+        <div id="list-riwayat" class="space-y-2"></div>
+      </section>
+
+      <!-- TAB 3: SHIFT -->
       <section id="tab-shift" class="tab-pane hidden space-y-3">
         <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
           <h2 class="font-bold text-base">Manajemen Shift Kasir</h2>
@@ -103,7 +133,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: KONVERSI (PECAH KARUNG) -->
+      <!-- TAB 4: KONVERSI (PECAH KARUNG) -->
       <section id="tab-konversi" class="tab-pane hidden space-y-3">
         <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
           <h2 class="font-bold text-base">Konversi Karungan ke Eceran</h2>
@@ -128,7 +158,7 @@
         </div>
       </section>
 
-      <!-- TAB 4: LAPORAN -->
+      <!-- TAB 5: LAPORAN -->
       <section id="tab-laporan" class="tab-pane hidden space-y-3">
         <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -155,10 +185,10 @@
         <div id="lap-result" class="space-y-2"></div>
       </section>
 
-      <!-- TAB 5: MASTER PRODUK (OWNER) -->
+      <!-- TAB 6: MASTER PRODUK (OWNER) -->
       <section id="tab-master" class="tab-pane hidden space-y-3">
         <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
-          <h2 class="font-bold text-base">Tambah / Edit Produk & Harga 5 Cabang</h2>
+          <h2 class="font-bold text-base">Tambah / Edit Produk &amp; Harga 5 Cabang</h2>
           <form id="form-produk" class="grid grid-cols-2 gap-2 text-xs">
             <input id="mp-kode" placeholder="Kode (kosong = otomatis)" class="col-span-2 px-3 py-2 border rounded-xl" />
             <input id="mp-nama" required placeholder="Nama Produk" class="col-span-2 px-3 py-2 border rounded-xl" />
@@ -177,6 +207,7 @@
         <div id="list-master-produk" class="space-y-2"></div>
       </section>
     </main>
+
     <footer class="text-center text-[11px] text-slate-400 py-4 pb-20">
       &copy; 2026 Created by Punjul Sungkari, All Rights Reserved.
     </footer>
@@ -226,8 +257,23 @@
       </div>
 
       <button onclick="App.processCheckout()" class="w-full bg-teal-700 text-white font-bold py-3 rounded-xl">
-        Selesai & Cetak Struk 58mm
+        Selesai &amp; Cetak Struk 58mm
       </button>
+    </div>
+  </div>
+
+  <!-- MODAL PREVIEW INVOICE & CETAK ULANG (BARU) -->
+  <div id="modal-invoice" class="hidden fixed inset-0 bg-black/50 z-30 flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-sm rounded-t-2xl sm:rounded-2xl p-4 max-h-[90vh] overflow-y-auto space-y-3">
+      <div class="flex justify-between items-center border-b pb-2">
+        <h3 class="font-bold text-base">Detail Invoice</h3>
+        <button onclick="App.closeInvoiceModal()" class="text-slate-400 text-xl">&times;</button>
+      </div>
+      <div id="invoice-preview-box" class="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap"></div>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="App.closeInvoiceModal()" class="bg-slate-200 text-slate-700 font-semibold py-2.5 rounded-xl text-xs">Tutup</button>
+        <button onclick="App.reprintInvoice()" class="bg-teal-700 text-white font-bold py-2.5 rounded-xl text-xs">🖨️ Cetak Ulang 58mm</button>
+      </div>
     </div>
   </div>
 
