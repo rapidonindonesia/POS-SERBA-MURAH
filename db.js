@@ -1,5 +1,5 @@
 const DB_NAME = 'SerbaMurahPOS_DB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const LocalDB = {
   db: null,
@@ -13,6 +13,7 @@ const LocalDB = {
         if (!db.objectStoreNames.contains('queue_trx')) db.createObjectStore('queue_trx', { keyPath: 'id_transaksi' });
         if (!db.objectStoreNames.contains('queue_shift')) db.createObjectStore('queue_shift', { keyPath: 'shift_id' });
         if (!db.objectStoreNames.contains('queue_konversi')) db.createObjectStore('queue_konversi', { keyPath: 'id_log' });
+        if (!db.objectStoreNames.contains('history_trx')) db.createObjectStore('history_trx', { keyPath: 'id_transaksi' });
       };
       req.onsuccess = (e) => { this.db = e.target.result; resolve(this.db); };
       req.onerror = (e) => reject(e.target.error);
