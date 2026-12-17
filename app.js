@@ -9,7 +9,9 @@ const App = {
     konversi: [],
     cart: [],
     activeShift: null,
-    metodeBayar: 'TUNAI'
+    metodeBayar: 'TUNAI',
+    riwayatList: [],
+    selectedTrx: null
   },
 
   async init() {
@@ -18,19 +20,16 @@ const App = {
     }
     await LocalDB.init();
 
-    // Set default tanggal laporan hari ini
     const today = new Date().toISOString().slice(0, 10);
     document.getElementById('lap-tanggal').value = today;
     document.getElementById('lap-bulan').value = today.slice(0, 7);
+    document.getElementById('riw-tanggal').value = today;
 
-    // Event listener login & master produk
     document.getElementById('form-login').addEventListener('submit', (e) => { e.preventDefault(); this.login(); });
     document.getElementById('form-produk').addEventListener('submit', (e) => { e.preventDefault(); this.saveProduk(); });
 
-    // Auto-sync saat internet kembali online
     window.addEventListener('online', () => this.syncNow());
 
-    // Cek sesi tersimpan
     const savedSession = await LocalDB.getKV('session');
     if (savedSession && savedSession.token) {
       this.state.token = savedSession.token;
@@ -41,7 +40,6 @@ const App = {
   },
 
   async apiCall(action, extra = {}) {
-    // Gunakan text/plain agar tidak kena CORS preflight di GAS
     const res = await fetch(GAS_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -100,9 +98,9 @@ const App = {
     if (u.role === 'OWNER') {
       document.getElementById('nav-master').classList.remove('hidden');
       document.getElementById('lap-cabang').classList.remove('hidden');
+      document.getElementById('riw-cabang').classList.remove('hidden');
     }
 
-    // 1. Load cepat dari IndexedDB dulu (Instan < 50ms)
     this.state.produk = (await LocalDB.getKV('produk')) || [];
     this.state.konversi = (await LocalDB.getKV('konversi')) || [];
     this.state.activeShift = (await LocalDB.getKV('activeShift')) || null;
@@ -113,7 +111,6 @@ const App = {
     this.renderMasterProduk();
     this.updateSyncBadge();
 
-    // 2. Cek versi App_Meta di background (hanya download ulang jika versi berubah)
     if (navigator.onLine) {
       this.checkAndRefreshMaster();
       this.syncNow();
@@ -157,6 +154,7 @@ const App = {
       b.classList.toggle('border-transparent', !active);
       b.classList.toggle('text-slate-500', !active);
     });
+    if (tab === 'riwayat') this.renderRiwayatLokal();
   },
 
   // --- KASIR ---
@@ -309,13 +307,14 @@ const App = {
       bayar: this.state.metodeBayar === 'TUNAI' ? calc.bayar : calc.grand,
       kembalian: this.state.metodeBayar === 'TUNAI' ? calc.kembali : 0,
       status: 'SELESAI',
-      items: this.state.cart.map(i => ({ ...i, subtotal_item: i.qty * i.harga_satuan }))
+      items: this.state.cart.map(i => ({ ...i, subtotal_item: i.qty * i.harga_satuan })),
+      cabang_info: this.state.cabang
     };
 
-    // Simpan ke antrean IndexedDB (Offline-First!)
+    // Simpan ke antrean sync DAN riwayat lokal (agar bisa dilihat & dicetak ulang)
     await LocalDB.put('queue_trx', trx);
+    await LocalDB.put('history_trx', trx);
 
-    // Update akumulasi shift aktif secara lokal
     if (this.state.activeShift) {
       const sh = this.state.activeShift;
       if (trx.metode_bayar === 'TUNAI') sh.omzet_tunai += trx.grand_total;
@@ -329,15 +328,123 @@ const App = {
       this.renderShift();
     }
 
-    // Cetak Struk Thermal 58mm
     try { await ThermalPrinter.print(trx, this.state.cabang); } catch (e) { console.warn('Print skip:', e); }
 
-    // Reset keranjang & sync di background
     this.state.cart = [];
     this.updateCartBar();
     this.closeCheckout();
     this.updateSyncBadge();
     if (navigator.onLine) this.syncNow();
+  },
+
+  // --- RIWAYAT & CETAK ULANG INVOICE (BARU) ---
+  async renderRiwayatLokal() {
+    const badge = document.getElementById('riw-source-badge');
+    badge.textContent = 'Lokal (Offline)';
+    badge.className = 'text-[10px] bg-teal-100 text-teal-800 px-2 py-0.5 rounded-full font-semibold';
+
+    const tgl = document.getElementById('riw-tanggal').value;
+    let all = await LocalDB.getAll('history_trx');
+    if (tgl) all = all.filter(x => x.tanggal === tgl);
+    all.sort((a, b) => (b.tanggal + b.waktu).localeCompare(a.tanggal + a.waktu));
+
+    this.state.riwayatList = all;
+    this.drawRiwayatList();
+  },
+
+  async loadRiwayatServer() {
+    if (!navigator.onLine) return alert('Tarik riwayat dari server membutuhkan koneksi internet.');
+    const badge = document.getElementById('riw-source-badge');
+    badge.textContent = 'Server (Online)';
+    badge.className = 'text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-semibold';
+
+    const el = document.getElementById('list-riwayat');
+    el.innerHTML = '<div class="text-center text-xs py-6 text-slate-400">Memuat riwayat dari server...</div>';
+
+    const tanggal = document.getElementById('riw-tanggal').value;
+    const kode_cabang = document.getElementById('riw-cabang').value;
+
+    const res = await this.apiCall('getRiwayat', { payload: { tanggal, kode_cabang } });
+    if (res.status !== 'ok') {
+      el.innerHTML = `<div class="text-red-600 text-xs text-center py-4">${res.message}</div>`;
+      return;
+    }
+
+    this.state.riwayatList = res.data || [];
+    this.drawRiwayatList();
+  },
+
+  drawRiwayatList() {
+    const el = document.getElementById('list-riwayat');
+    if (!this.state.riwayatList.length) {
+      el.innerHTML = '<div class="text-center text-xs py-8 text-slate-400">Tidak ada transaksi pada tanggal ini.</div>';
+      return;
+    }
+
+    el.innerHTML = this.state.riwayatList.map((trx, idx) => `
+      <div onclick="App.openInvoiceModal(${idx})" class="bg-white p-3 rounded-xl shadow-sm border active:scale-[0.99] transition cursor-pointer">
+        <div class="flex justify-between items-center">
+          <span class="font-bold text-xs text-teal-800">${trx.no_invoice}</span>
+          <span class="font-bold text-sm text-slate-800">Rp ${ThermalPrinter.formatRp(trx.grand_total)}</span>
+        </div>
+        <div class="flex justify-between items-center text-[11px] text-slate-500 mt-1">
+          <span>${trx.tanggal} ${trx.waktu} • ${trx.kasir}</span>
+          <span class="bg-slate-100 px-2 py-0.5 rounded font-semibold">${trx.metode_bayar}</span>
+        </div>
+        <div class="text-[10px] text-slate-400 mt-1">
+          ${(trx.items || []).length} item • Ketuk untuk lihat &amp; cetak ulang struk
+        </div>
+      </div>
+    `).join('');
+  },
+
+  openInvoiceModal(idx) {
+    const trx = this.state.riwayatList[idx];
+    if (!trx) return;
+    this.state.selectedTrx = trx;
+    const cabang = trx.cabang_info || this.state.cabang || { nama_cabang: 'PETSHOP SERBA MURAH' };
+
+    const lines = [];
+    lines.push((cabang.nama_cabang || 'PETSHOP SERBA MURAH').toUpperCase());
+    if (cabang.alamat) lines.push(cabang.alamat);
+    if (cabang.no_wa) lines.push('WA: ' + cabang.no_wa);
+    lines.push('--------------------------------');
+    lines.push(`No  : ${trx.no_invoice}`);
+    lines.push(`Tgl : ${trx.tanggal} ${trx.waktu}`);
+    lines.push(`Ksr : ${trx.kasir}`);
+    lines.push('--------------------------------');
+    (trx.items || []).forEach(it => {
+      lines.push(it.nama_produk);
+      lines.push(ThermalPrinter.padLine(`${it.qty} x ${ThermalPrinter.formatRp(it.harga_satuan)}`, ThermalPrinter.formatRp(it.subtotal_item)));
+    });
+    lines.push('--------------------------------');
+    lines.push(ThermalPrinter.padLine('Subtotal', ThermalPrinter.formatRp(trx.subtotal)));
+    if (trx.diskon_nominal > 0) {
+      lines.push(ThermalPrinter.padLine('Diskon', '-' + ThermalPrinter.formatRp(trx.diskon_nominal)));
+    }
+    lines.push(ThermalPrinter.padLine('TOTAL', 'Rp ' + ThermalPrinter.formatRp(trx.grand_total)));
+    lines.push(ThermalPrinter.padLine(`Bayar (${trx.metode_bayar})`, ThermalPrinter.formatRp(trx.bayar)));
+    lines.push(ThermalPrinter.padLine('Kembali', ThermalPrinter.formatRp(trx.kembalian)));
+    lines.push('--------------------------------');
+    lines.push(cabang.footer_struk || 'Terima kasih sudah berbelanja');
+
+    document.getElementById('invoice-preview-box').textContent = lines.join('\n');
+    document.getElementById('modal-invoice').classList.remove('hidden');
+  },
+
+  closeInvoiceModal() {
+    document.getElementById('modal-invoice').classList.add('hidden');
+    this.state.selectedTrx = null;
+  },
+
+  async reprintInvoice() {
+    if (!this.state.selectedTrx) return;
+    const cabang = this.state.selectedTrx.cabang_info || this.state.cabang;
+    try {
+      await ThermalPrinter.print(this.state.selectedTrx, cabang);
+    } catch (e) {
+      alert('Gagal mencetak: ' + e.message);
+    }
   },
 
   // --- SHIFT ---
@@ -369,7 +476,7 @@ const App = {
           </div>
           <input id="shf-fisik" type="number" placeholder="Total Uang Tunai Fisik di Laci (Rp)" class="w-full px-3 py-2.5 border rounded-xl text-sm" />
           <input id="shf-catatan" type="text" placeholder="Catatan (jika ada selisih)" class="w-full px-3 py-2.5 border rounded-xl text-sm" />
-          <button onclick="App.closeShift()" class="w-full bg-red-600 text-white font-semibold py-3 rounded-xl">Tutup Shift & Kirim Laporan</button>
+          <button onclick="App.closeShift()" class="w-full bg-red-600 text-white font-semibold py-3 rounded-xl">Tutup Shift &amp; Kirim Laporan</button>
         </div>`;
     }
   },
