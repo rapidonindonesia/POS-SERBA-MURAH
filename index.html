@@ -190,25 +190,77 @@
         <div id="lap-result" class="space-y-2"></div>
       </section>
 
-      <!-- TAB 6: MASTER PRODUK (OWNER) -->
+      <!-- TAB 6: MASTER PRODUK CRUD (OWNER) -->
       <section id="tab-master" class="tab-pane hidden space-y-3">
         <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
-          <h2 class="font-bold text-base">Tambah / Edit Produk &amp; Harga 5 Cabang</h2>
+          <div class="flex justify-between items-center">
+            <h2 id="mp-form-title" class="font-bold text-base">Tambah Produk Baru</h2>
+            <button id="btn-mp-cancel" type="button" onclick="App.resetProdukForm()" class="hidden text-xs bg-slate-200 text-slate-700 px-3 py-1 rounded-lg font-semibold">
+              Batal Edit
+            </button>
+          </div>
           <form id="form-produk" class="grid grid-cols-2 gap-2 text-xs">
-            <input id="mp-kode" placeholder="Kode (kosong = otomatis)" class="col-span-2 px-3 py-2 border rounded-xl" />
-            <input id="mp-nama" required placeholder="Nama Produk" class="col-span-2 px-3 py-2 border rounded-xl" />
-            <input id="mp-kat" placeholder="Kategori (Pakan Kucing)" class="px-3 py-2 border rounded-xl" />
-            <input id="mp-sat" placeholder="Satuan (Kg / Karung / Pcs)" class="px-3 py-2 border rounded-xl" />
-            <input id="mp-h1" type="number" required placeholder="Harga Cabang 1" class="px-3 py-2 border rounded-xl" />
-            <input id="mp-h2" type="number" required placeholder="Harga Cabang 2" class="px-3 py-2 border rounded-xl" />
-            <input id="mp-h3" type="number" required placeholder="Harga Cabang 3" class="px-3 py-2 border rounded-xl" />
-            <input id="mp-h4" type="number" required placeholder="Harga Cabang 4" class="px-3 py-2 border rounded-xl" />
-            <input id="mp-h5" type="number" required placeholder="Harga Cabang 5" class="col-span-2 px-3 py-2 border rounded-xl" />
-            <button type="submit" class="col-span-2 bg-teal-700 text-white py-2.5 rounded-xl font-semibold">
-              Simpan Master Produk
+            <div class="col-span-2">
+              <label class="text-[11px] font-semibold text-slate-500">Kode Produk</label>
+              <input id="mp-kode" placeholder="Kosongkan agar dibuat otomatis (PRDxxx)" class="w-full mt-0.5 px-3 py-2 border rounded-xl bg-slate-50" />
+            </div>
+            <div class="col-span-2">
+              <label class="text-[11px] font-semibold text-slate-500">Nama Produk</label>
+              <input id="mp-nama" required placeholder="Contoh: Bolt Tuna Repack 1Kg" class="w-full mt-0.5 px-3 py-2 border rounded-xl" />
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Kategori</label>
+              <select id="mp-kat" required class="w-full mt-0.5 px-3 py-2 border rounded-xl bg-white">
+                <option value="Pakan Kucing">Pakan Kucing</option>
+                <option value="Pasir Kucing">Pasir Kucing</option>
+                <option value="Aksesoris">Aksesoris</option>
+                <option value="Obat-obatan">Obat-obatan</option>
+                <option value="Pakan Anjing">Pakan Anjing</option>
+                <option value="Lainnya">Lainnya</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Satuan</label>
+              <input id="mp-sat" required placeholder="Kg / Karung / Pcs" class="w-full mt-0.5 px-3 py-2 border rounded-xl" />
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Harga Cabang 1 (SM1)</label>
+              <input id="mp-h1" type="number" min="0" required placeholder="0" class="w-full mt-0.5 px-3 py-2 border rounded-xl" />
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Harga Cabang 2 (SM2)</label>
+              <input id="mp-h2" type="number" min="0" required placeholder="0" class="w-full mt-0.5 px-3 py-2 border rounded-xl" />
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Harga Cabang 3 (SM3)</label>
+              <input id="mp-h3" type="number" min="0" required placeholder="0" class="w-full mt-0.5 px-3 py-2 border rounded-xl" />
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Harga Cabang 4 (SM4)</label>
+              <input id="mp-h4" type="number" min="0" required placeholder="0" class="w-full mt-0.5 px-3 py-2 border rounded-xl" />
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Harga Cabang 5 (SM5)</label>
+              <input id="mp-h5" type="number" min="0" required placeholder="0" class="w-full mt-0.5 px-3 py-2 border rounded-xl" />
+            </div>
+            <div>
+              <label class="text-[11px] font-semibold text-slate-500">Status</label>
+              <select id="mp-status" class="w-full mt-0.5 px-3 py-2 border rounded-xl bg-white">
+                <option value="AKTIF">AKTIF</option>
+                <option value="NONAKTIF">NONAKTIF</option>
+              </select>
+            </div>
+            <button id="btn-mp-submit" type="submit" class="col-span-2 mt-1 bg-teal-700 hover:bg-teal-800 text-white py-2.5 rounded-xl font-semibold">
+              Simpan Produk Baru
             </button>
           </form>
         </div>
+
+        <!-- PENCARIAN MASTER PRODUK -->
+        <input id="search-master-produk" type="search" placeholder="🔍 Cari produk berdasarkan nama, kode, atau kategori..."
+          oninput="App.renderMasterProduk()"
+          class="w-full px-3.5 py-2.5 bg-white border rounded-xl text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+
         <div id="list-master-produk" class="space-y-2"></div>
       </section>
     </main>
