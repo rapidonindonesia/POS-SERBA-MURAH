@@ -1,5 +1,14 @@
 const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbwyW3s372kZss2xeq1zDnzHVRvSYmSv6Qs0NQWt-2HRoWbPhwXnmD3zlx0yDNR5Ujvh/exec';
 
+const KATEGORI_LIST = [
+  'Pakan Kucing',
+  'Pasir Kucing',
+  'Aksesoris',
+  'Obat-obatan',
+  'Pakan Anjing',
+  'Lainnya'
+];
+
 const App = {
   state: {
     token: null,
@@ -14,7 +23,11 @@ const App = {
     selectedTrx: null
   },
 
-  // --- HELPER WAKTU LOKAL (WIB / SESUAI PERANGKAT) ---
+  // --- HELPER KEY PER CABANG & WAKTU LOKAL ---
+  getScopeKey() {
+    return this.state.user ? this.state.user.kode_cabang : 'DEFAULT';
+  },
+
   getLocalDate(d = new Date()) {
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -36,7 +49,6 @@ const App = {
   formatDisplayTime(val) {
     if (!val) return '-';
     const s = String(val);
-    // Jika format lama berupa ISO UTC (berakhiran Z), konversi ke jam lokal
     if (s.includes('T') && s.endsWith('Z')) {
       const d = new Date(s);
       if (!isNaN(d.getTime())) return this.getLocalTime(d);
@@ -123,11 +135,12 @@ const App = {
     document.getElementById('view-app').classList.remove('hidden');
 
     const u = this.state.user;
+    const scope = this.getScopeKey();
+
     document.getElementById('hdr-cabang').textContent = this.state.cabang ? this.state.cabang.nama_cabang : 'PUSAT (OWNER)';
     document.getElementById('hdr-user').textContent = `${u.nama_lengkap} (${u.role})`;
 
     if (u.role === 'OWNER') {
-      // Owner: sembunyikan Kasir & Pecah Karung, tampilkan Master & filter cabang
       document.getElementById('nav-kasir').classList.add('hidden');
       document.getElementById('nav-konversi').classList.add('hidden');
       document.getElementById('nav-master').classList.remove('hidden');
@@ -135,18 +148,50 @@ const App = {
       document.getElementById('riw-cabang').classList.remove('hidden');
       document.getElementById('shift-title').textContent = 'Monitoring Shift Sedang OPEN (Semua Cabang)';
       document.getElementById('btn-refresh-shift').classList.remove('hidden');
+    } else {
+      document.getElementById('nav-kasir').classList.remove('hidden');
+      document.getElementById('nav-konversi').classList.remove('hidden');
+      document.getElementById('nav-master').classList.add('hidden');
+      document.getElementById('lap-cabang').classList.add('hidden');
+      document.getElementById('riw-cabang').classList.add('hidden');
+      document.getElementById('shift-title').textContent = `Manajemen Shift — ${this.state.cabang?.nama_cabang || scope}`;
+      document.getElementById('btn-refresh-shift').classList.add('hidden');
     }
 
-    this.state.produk = (await LocalDB.getKV('produk')) || [];
-    this.state.konversi = (await LocalDB.getKV('konversi')) || [];
-    this.state.activeShift = (await LocalDB.getKV('activeShift')) || null;
+    // Muat cache terisolasi per cabang/role
+    this.state.produk = (await LocalDB.getKV('produk_' + scope)) || [];
+    this.state.konversi = (await LocalDB.getKV('konversi_' + scope)) || [];
+
+    // Isolasi activeShift khusus cabang kasir ini saja
+    if (u.role === 'KASIR') {
+      let savedShift = await LocalDB.getKV('activeShift_' + scope);
+
+      // Bersihkan sisa key lama 'activeShift' agar tidak bocor ke cabang lain
+      const legacyShift = await LocalDB.getKV('activeShift');
+      if (legacyShift) {
+        const isMine = legacyShift.kode_cabang === scope || String(legacyShift.shift_id || '').includes('-' + scope + '-');
+        if (!savedShift && isMine && legacyShift.status === 'OPEN') {
+          legacyShift.kode_cabang = scope;
+          savedShift = legacyShift;
+          await LocalDB.setKV('activeShift_' + scope, savedShift);
+        }
+        await LocalDB.setKV('activeShift', null);
+      }
+
+      // Pastikan shift yang dimuat benar-benar milik cabang ini
+      if (savedShift && !(savedShift.kode_cabang === scope || String(savedShift.shift_id || '').includes('-' + scope + '-'))) {
+        savedShift = null;
+      }
+      this.state.activeShift = savedShift || null;
+    } else {
+      this.state.activeShift = null;
+    }
 
     this.renderProduk();
     this.renderKonversiOptions();
     this.renderMasterProduk();
     this.updateSyncBadge();
 
-    // Halaman awal: OWNER -> Shift, KASIR -> Kasir
     if (u.role === 'OWNER') {
       this.switchTab('shift');
     } else {
@@ -156,29 +201,48 @@ const App = {
 
     if (navigator.onLine) {
       this.checkAndRefreshMaster();
-      this.syncNow();
+      if (u.role === 'KASIR') {
+        this.syncNow();
+        if (!this.state.activeShift) this.loadKasirOpenShiftFromServer();
+      }
     }
   },
 
-  async checkAndRefreshMaster() {
+  async loadKasirOpenShiftFromServer() {
+    if (this.state.user?.role !== 'KASIR' || !navigator.onLine) return;
     try {
-      const localMeta = (await LocalDB.getKV('meta')) || {};
-      const res = await this.apiCall('checkMeta');
-      if (res.status !== 'ok') return;
+      const res = await this.apiCall('getMyOpenShift');
+      if (res.status === 'ok' && res.shift && res.shift.kode_cabang === this.state.user.kode_cabang) {
+        this.state.activeShift = res.shift;
+        await LocalDB.setKV('activeShift_' + this.getScopeKey(), res.shift);
+        this.renderShift();
+        this.renderProduk();
+      }
+    } catch (e) { console.warn('Skip cek shift server:', e); }
+  },
 
-      const changed =
-        !this.state.produk.length ||
-        localMeta.produk_version !== res.meta.produk_version ||
-        localMeta.konversi_version !== res.meta.konversi_version;
+  async checkAndRefreshMaster(force = false) {
+    try {
+      const scope = this.getScopeKey();
+      const localMeta = (await LocalDB.getKV('meta_' + scope)) || {};
+      let needDownload = force || !this.state.produk.length;
 
-      if (changed) {
+      if (!needDownload) {
+        const res = await this.apiCall('checkMeta');
+        if (res.status !== 'ok') return;
+        needDownload =
+          localMeta.produk_version !== res.meta.produk_version ||
+          localMeta.konversi_version !== res.meta.konversi_version;
+      }
+
+      if (needDownload) {
         const master = await this.apiCall('getMasterData');
         if (master.status === 'ok') {
           this.state.produk = master.produk;
           this.state.konversi = master.konversi;
-          await LocalDB.setKV('produk', master.produk);
-          await LocalDB.setKV('konversi', master.konversi);
-          await LocalDB.setKV('meta', master.meta);
+          await LocalDB.setKV('produk_' + scope, master.produk);
+          await LocalDB.setKV('konversi_' + scope, master.konversi);
+          await LocalDB.setKV('meta_' + scope, master.meta);
           this.renderProduk();
           this.renderKonversiOptions();
           this.renderMasterProduk();
@@ -202,6 +266,7 @@ const App = {
       if (this.state.user?.role === 'OWNER') this.loadOwnerOpenShifts();
       else this.renderShift();
     }
+    if (tab === 'master') this.renderMasterProduk();
   },
 
   // --- KASIR ---
@@ -340,6 +405,7 @@ const App = {
     const noInv = `${cbg.replace('CBG', 'SM')}/${tgl.slice(2).replace(/-/g, '')}/${rand}`;
 
     const trx = {
+      kode_cabang: cbg,
       id_transaksi: idTrx,
       no_invoice: noInv,
       tanggal: tgl,
@@ -364,13 +430,14 @@ const App = {
 
     if (this.state.activeShift) {
       const sh = this.state.activeShift;
+      sh.kode_cabang = cbg;
       if (trx.metode_bayar === 'TUNAI') sh.omzet_tunai += trx.grand_total;
       else if (trx.metode_bayar === 'QRIS') sh.omzet_qris += trx.grand_total;
       else if (trx.metode_bayar === 'TRANSFER') sh.omzet_transfer += trx.grand_total;
       sh.total_omzet += trx.grand_total;
       sh.total_diskon += trx.diskon_nominal;
       sh.jumlah_trx += 1;
-      await LocalDB.setKV('activeShift', sh);
+      await LocalDB.setKV('activeShift_' + cbg, sh);
       await LocalDB.put('queue_shift', sh);
       this.renderShift();
     }
@@ -391,7 +458,13 @@ const App = {
     badge.className = 'text-[10px] bg-teal-100 text-teal-800 px-2 py-0.5 rounded-full font-semibold';
 
     const tgl = document.getElementById('riw-tanggal').value;
+    const cbg = this.state.user?.kode_cabang;
     let all = await LocalDB.getAll('history_trx');
+
+    // Filter khusus cabang kasir jika bukan Owner
+    if (this.state.user?.role === 'KASIR') {
+      all = all.filter(x => x.kode_cabang === cbg || (!x.kode_cabang && String(x.id_transaksi || '').startsWith(cbg + '-')));
+    }
     if (tgl) all = all.filter(x => x.tanggal === tgl);
     all.sort((a, b) => (b.tanggal + b.waktu).localeCompare(a.tanggal + a.waktu));
 
@@ -494,7 +567,7 @@ const App = {
     }
   },
 
-  // --- SHIFT (KASIR & MONITORING OWNER) ---
+  // --- SHIFT (KASIR PER CABANG & MONITORING OWNER) ---
   async loadOwnerOpenShifts() {
     const el = document.getElementById('shift-content');
     if (!navigator.onLine) {
@@ -545,11 +618,16 @@ const App = {
   renderShift() {
     if (this.state.user?.role === 'OWNER') return;
     const el = document.getElementById('shift-content');
+    const cbg = this.state.user.kode_cabang;
     const sh = this.state.activeShift;
-    if (!sh) {
+
+    // Pastikan hanya menampilkan shift milik cabang kasir yang login
+    const isValidOwnShift = sh && (sh.kode_cabang === cbg || String(sh.shift_id || '').includes('-' + cbg + '-'));
+
+    if (!isValidOwnShift) {
       el.innerHTML = `
         <div class="space-y-3 text-xs">
-          <p class="text-slate-500">Belum ada shift aktif. Masukkan modal awal kas di laci untuk memulai.</p>
+          <p class="text-slate-500">Belum ada shift aktif untuk <b>${this.state.cabang?.nama_cabang || cbg}</b>. Masukkan modal awal kas di laci untuk memulai.</p>
           <input id="shf-modal" type="number" value="0" placeholder="Modal Awal (Rp)" class="w-full px-3 py-2.5 border rounded-xl text-sm" />
           <button onclick="App.openShift()" class="w-full bg-teal-700 text-white font-semibold py-3 rounded-xl">Buka Shift Sekarang</button>
         </div>`;
@@ -559,7 +637,7 @@ const App = {
         <div class="space-y-2 text-xs">
           <div class="bg-teal-50 p-3 rounded-xl space-y-1">
             <div class="font-bold text-teal-800">${sh.shift_id} (${sh.status})</div>
-            <div>Kasir: <b>${sh.kasir}</b> • Buka: <b>${this.formatDisplayTime(sh.waktu_buka)}</b></div>
+            <div>Cabang: <b>${this.state.cabang?.nama_cabang || cbg}</b> • Kasir: <b>${sh.kasir}</b> • Buka: <b>${this.formatDisplayTime(sh.waktu_buka)}</b></div>
             <div class="grid grid-cols-2 gap-1 pt-2 border-t mt-2">
               <span>Modal Awal:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.modal_awal)}</span>
               <span>Omzet Tunai:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_tunai)}</span>
@@ -580,8 +658,9 @@ const App = {
     const now = new Date();
     const tgl = this.getLocalDate(now);
     const wkt = this.getLocalTime(now);
-    const cbg = this.state.user.kode_cabang === 'ALL' ? 'CBG1' : this.state.user.kode_cabang;
+    const cbg = this.state.user.kode_cabang;
     const sh = {
+      kode_cabang: cbg,
       shift_id: `SHF-${cbg}-${tgl.slice(2).replace(/-/g, '')}-${wkt.slice(0, 5).replace(':', '')}`,
       tanggal: tgl,
       kasir: this.state.user.nama_lengkap,
@@ -593,7 +672,7 @@ const App = {
       tunai_fisik: 0, selisih_tunai: 0, status: 'OPEN', catatan: ''
     };
     this.state.activeShift = sh;
-    await LocalDB.setKV('activeShift', sh);
+    await LocalDB.setKV('activeShift_' + cbg, sh);
     await LocalDB.put('queue_shift', sh);
     this.renderShift();
     this.renderProduk();
@@ -604,7 +683,9 @@ const App = {
   async closeShift() {
     const sh = this.state.activeShift;
     if (!sh) return;
+    const cbg = this.state.user.kode_cabang;
     const fisik = Number(document.getElementById('shf-fisik').value) || 0;
+    sh.kode_cabang = cbg;
     sh.tunai_fisik = fisik;
     sh.selisih_tunai = fisik - (sh.modal_awal + sh.omzet_tunai);
     sh.waktu_tutup = this.getLocalDateTime(new Date());
@@ -612,9 +693,10 @@ const App = {
     sh.catatan = document.getElementById('shf-catatan').value || '';
 
     await LocalDB.put('queue_shift', sh);
-    await LocalDB.setKV('activeShift', null);
+    await LocalDB.setKV('activeShift_' + cbg, null);
     this.state.activeShift = null;
     this.renderShift();
+    this.renderProduk();
     this.updateSyncBadge();
     if (navigator.onLine) await this.syncNow();
     alert('Shift berhasil ditutup.');
@@ -650,9 +732,10 @@ const App = {
     const pAsal = this.state.produk.find(p => p.kode_produk === k.kode_produk_asal);
     const pHasil = this.state.produk.find(p => p.kode_produk === k.kode_produk_hasil);
     const now = new Date();
-    const cbg = this.state.user.kode_cabang === 'ALL' ? 'CBG1' : this.state.user.kode_cabang;
+    const cbg = this.state.user.kode_cabang;
 
     const log = {
+      kode_cabang: cbg,
       id_log: `LOG-${cbg}-${Date.now()}`,
       tanggal: this.getLocalDate(now),
       waktu: this.getLocalTime(now),
@@ -762,69 +845,160 @@ const App = {
     }
   },
 
-  // --- MASTER PRODUK (OWNER) ---
+  // --- MASTER PRODUK CRUD (OWNER) ---
   renderMasterProduk() {
     if (this.state.user?.role !== 'OWNER') return;
-    document.getElementById('list-master-produk').innerHTML = this.state.produk.map(p => `
-      <div onclick="App.editProduk('${p.kode_produk}')" class="bg-white p-3 rounded-xl shadow-sm text-xs cursor-pointer">
-        <div class="font-bold">${p.kode_produk} — ${p.nama_produk}</div>
-        <div class="text-slate-500 mt-1">
-          SM1: ${ThermalPrinter.formatRp(p.harga_cbg1)} | SM2: ${ThermalPrinter.formatRp(p.harga_cbg2)} | SM3: ${ThermalPrinter.formatRp(p.harga_cbg3)} | SM4: ${ThermalPrinter.formatRp(p.harga_cbg4)} | SM5: ${ThermalPrinter.formatRp(p.harga_cbg5)}
+    const q = (document.getElementById('search-master-produk')?.value || '').toLowerCase().trim();
+    const list = this.state.produk.filter(p =>
+      !q ||
+      String(p.kode_produk || '').toLowerCase().includes(q) ||
+      String(p.nama_produk || '').toLowerCase().includes(q) ||
+      String(p.kategori || '').toLowerCase().includes(q)
+    );
+
+    const el = document.getElementById('list-master-produk');
+    el.innerHTML = list.map(p => `
+      <div class="bg-white p-3 rounded-xl shadow-sm border text-xs space-y-1.5">
+        <div class="flex justify-between items-start gap-2">
+          <div>
+            <div class="font-bold text-slate-800">${p.kode_produk} — ${p.nama_produk}</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">
+              ${p.kategori || 'Lainnya'} • Satuan: ${p.satuan || '-'} •
+              <span class="${p.status === 'AKTIF' ? 'text-emerald-600 font-semibold' : 'text-red-500 font-semibold'}">${p.status || 'AKTIF'}</span>
+            </div>
+          </div>
+          <div class="flex gap-1.5 shrink-0">
+            <button type="button" onclick="App.editProduk('${p.kode_produk}')" class="bg-amber-100 text-amber-800 px-2.5 py-1 rounded-lg font-semibold">Edit</button>
+            <button type="button" onclick="App.deleteProduk('${p.kode_produk}')" class="bg-red-100 text-red-700 px-2.5 py-1 rounded-lg font-semibold">Hapus</button>
+          </div>
+        </div>
+        <div class="text-[11px] text-slate-600 pt-1.5 border-t">
+          SM1: <b>${ThermalPrinter.formatRp(p.harga_cbg1)}</b> |
+          SM2: <b>${ThermalPrinter.formatRp(p.harga_cbg2)}</b> |
+          SM3: <b>${ThermalPrinter.formatRp(p.harga_cbg3)}</b> |
+          SM4: <b>${ThermalPrinter.formatRp(p.harga_cbg4)}</b> |
+          SM5: <b>${ThermalPrinter.formatRp(p.harga_cbg5)}</b>
         </div>
       </div>
-    `).join('');
+    `).join('') || '<div class="text-center text-xs text-slate-400 py-8">Produk tidak ditemukan.</div>';
   },
 
   editProduk(kode) {
     const p = this.state.produk.find(x => x.kode_produk === kode);
     if (!p) return;
-    document.getElementById('mp-kode').value = p.kode_produk;
+    document.getElementById('mp-form-title').textContent = `Edit Produk: ${p.kode_produk}`;
+    document.getElementById('btn-mp-cancel').classList.remove('hidden');
+    document.getElementById('btn-mp-submit').textContent = 'Simpan Perubahan';
+
+    const kodeEl = document.getElementById('mp-kode');
+    kodeEl.value = p.kode_produk;
+    kodeEl.readOnly = true;
+
     document.getElementById('mp-nama').value = p.nama_produk;
-    document.getElementById('mp-kat').value = p.kategori;
+    const katVal = KATEGORI_LIST.includes(p.kategori) ? p.kategori : 'Lainnya';
+    document.getElementById('mp-kat').value = katVal;
     document.getElementById('mp-sat').value = p.satuan;
     document.getElementById('mp-h1').value = p.harga_cbg1;
     document.getElementById('mp-h2').value = p.harga_cbg2;
     document.getElementById('mp-h3').value = p.harga_cbg3;
     document.getElementById('mp-h4').value = p.harga_cbg4;
     document.getElementById('mp-h5').value = p.harga_cbg5;
+    document.getElementById('mp-status').value = p.status || 'AKTIF';
+
     window.scrollTo({ top: 0, behavior: 'smooth' });
   },
 
-  async saveProduk() {
-    const payload = {
-      kode_produk: document.getElementById('mp-kode').value.trim(),
-      nama_produk: document.getElementById('mp-nama').value.trim(),
-      kategori: document.getElementById('mp-kat').value.trim(),
-      satuan: document.getElementById('mp-sat').value.trim(),
-      harga_cbg1: document.getElementById('mp-h1').value,
-      harga_cbg2: document.getElementById('mp-h2').value,
-      harga_cbg3: document.getElementById('mp-h3').value,
-      harga_cbg4: document.getElementById('mp-h4').value,
-      harga_cbg5: document.getElementById('mp-h5').value
-    };
-    const res = await this.apiCall('saveProduk', { payload });
-    if (res.status === 'ok') {
-      alert('Produk tersimpan: ' + res.kode_produk);
-      document.getElementById('form-produk').reset();
-      await this.checkAndRefreshMaster();
-    } else alert(res.message);
+  resetProdukForm() {
+    document.getElementById('form-produk').reset();
+    const kodeEl = document.getElementById('mp-kode');
+    kodeEl.value = '';
+    kodeEl.readOnly = false;
+    document.getElementById('mp-form-title').textContent = 'Tambah Produk Baru';
+    document.getElementById('btn-mp-cancel').classList.add('hidden');
+    document.getElementById('btn-mp-submit').textContent = 'Simpan Produk Baru';
   },
 
-  // --- SYNC ENGINE & PRINTER ---
+  async saveProduk() {
+    if (!navigator.onLine) return alert('Menyimpan master produk membutuhkan koneksi internet.');
+    const btn = document.getElementById('btn-mp-submit');
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = 'Menyimpan...';
+
+    try {
+      const payload = {
+        kode_produk: document.getElementById('mp-kode').value.trim(),
+        nama_produk: document.getElementById('mp-nama').value.trim(),
+        kategori: document.getElementById('mp-kat').value,
+        satuan: document.getElementById('mp-sat').value.trim(),
+        harga_cbg1: document.getElementById('mp-h1').value,
+        harga_cbg2: document.getElementById('mp-h2').value,
+        harga_cbg3: document.getElementById('mp-h3').value,
+        harga_cbg4: document.getElementById('mp-h4').value,
+        harga_cbg5: document.getElementById('mp-h5').value,
+        status: document.getElementById('mp-status').value
+      };
+      const res = await this.apiCall('saveProduk', { payload });
+      if (res.status === 'ok') {
+        alert('Produk tersimpan: ' + res.kode_produk);
+        this.resetProdukForm();
+        await this.checkAndRefreshMaster(true);
+      } else {
+        alert(res.message);
+      }
+    } finally {
+      btn.disabled = false;
+      if (btn.textContent === 'Menyimpan...') btn.textContent = origText;
+    }
+  },
+
+  async deleteProduk(kode) {
+    if (!navigator.onLine) return alert('Menghapus master produk membutuhkan koneksi internet.');
+    const p = this.state.produk.find(x => x.kode_produk === kode);
+    if (!p) return;
+
+    const ok = confirm(`Yakin ingin menghapus produk "${p.kode_produk} — ${p.nama_produk}"?\nData akan dihapus permanen dari Master Produk.`);
+    if (!ok) return;
+
+    const res = await this.apiCall('deleteProduk', { payload: { kode_produk: kode } });
+    if (res.status === 'ok') {
+      if (document.getElementById('mp-kode').value === kode) this.resetProdukForm();
+      alert('Produk berhasil dihapus: ' + kode);
+      await this.checkAndRefreshMaster(true);
+    } else {
+      alert(res.message || 'Gagal menghapus produk');
+    }
+  },
+
+  // --- SYNC ENGINE (TERISOLASI PER CABANG) & PRINTER ---
+  async getMyQueuedData() {
+    const cbg = this.state.user?.kode_cabang;
+    if (!cbg || cbg === 'ALL') return { transactions: [], shifts: [], konversi: [] };
+
+    const allT = await LocalDB.getAll('queue_trx');
+    const allS = await LocalDB.getAll('queue_shift');
+    const allK = await LocalDB.getAll('queue_konversi');
+
+    const isMine = (item, idField) =>
+      item.kode_cabang === cbg || (!item.kode_cabang && String(item[idField] || '').includes(cbg));
+
+    return {
+      transactions: allT.filter(x => isMine(x, 'id_transaksi')),
+      shifts: allS.filter(x => isMine(x, 'shift_id')),
+      konversi: allK.filter(x => isMine(x, 'id_log'))
+    };
+  },
+
   async updateSyncBadge() {
-    const t = await LocalDB.getAll('queue_trx');
-    const s = await LocalDB.getAll('queue_shift');
-    const k = await LocalDB.getAll('queue_konversi');
-    const pending = t.length + s.length + k.length;
+    const { transactions, shifts, konversi } = await this.getMyQueuedData();
+    const pending = transactions.length + shifts.length + konversi.length;
     document.getElementById('sync-label').textContent = pending > 0 ? `Sync (${pending})` : 'Synced';
     document.getElementById('sync-dot').className = `w-2 h-2 rounded-full ${pending > 0 ? 'bg-amber-400' : 'bg-emerald-400'}`;
   },
 
   async syncNow() {
     if (!navigator.onLine) return;
-    const transactions = await LocalDB.getAll('queue_trx');
-    const shifts = await LocalDB.getAll('queue_shift');
-    const konversi = await LocalDB.getAll('queue_konversi');
+    const { transactions, shifts, konversi } = await this.getMyQueuedData();
     if (!transactions.length && !shifts.length && !konversi.length) return;
 
     try {
