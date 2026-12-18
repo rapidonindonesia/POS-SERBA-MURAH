@@ -1,4 +1,4 @@
-const CACHE_NAME = 'serbamurah-pos-v5';
+const CACHE_NAME = 'serbamurah-pos-v6';
 const ASSETS = [
   './',
   './index.html',
