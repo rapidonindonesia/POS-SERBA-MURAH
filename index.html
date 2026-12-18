@@ -61,11 +61,11 @@
 
     <!-- NAVIGASI TAB -->
     <nav class="bg-white border-b flex overflow-x-auto text-xs font-semibold sticky top-[52px] z-10">
-      <button onclick="App.switchTab('kasir')" data-tab="kasir" class="tab-btn flex-1 py-3 px-3 border-b-2 border-teal-700 text-teal-700 whitespace-nowrap">🛒 Kasir</button>
-      <button onclick="App.switchTab('riwayat')" data-tab="riwayat" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">🧾 Riwayat</button>
-      <button onclick="App.switchTab('shift')" data-tab="shift" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">💵 Shift</button>
-      <button onclick="App.switchTab('konversi')" data-tab="konversi" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📦 Pecah Karung</button>
-      <button onclick="App.switchTab('laporan')" data-tab="laporan" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📊 Laporan</button>
+      <button id="nav-kasir" onclick="App.switchTab('kasir')" data-tab="kasir" class="tab-btn flex-1 py-3 px-3 border-b-2 border-teal-700 text-teal-700 whitespace-nowrap">🛒 Kasir</button>
+      <button id="nav-riwayat" onclick="App.switchTab('riwayat')" data-tab="riwayat" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">🧾 Riwayat</button>
+      <button id="nav-shift" onclick="App.switchTab('shift')" data-tab="shift" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">💵 Shift</button>
+      <button id="nav-konversi" onclick="App.switchTab('konversi')" data-tab="konversi" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📦 Pecah Karung</button>
+      <button id="nav-laporan" onclick="App.switchTab('laporan')" data-tab="laporan" class="tab-btn flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">📊 Laporan</button>
       <button id="nav-master" onclick="App.switchTab('master')" data-tab="master" class="tab-btn hidden flex-1 py-3 px-3 border-b-2 border-transparent text-slate-500 whitespace-nowrap">⚙️ Master</button>
     </nav>
 
@@ -96,7 +96,7 @@
         </div>
       </section>
 
-      <!-- TAB 2: RIWAYAT TRANSAKSI & INVOICE (BARU) -->
+      <!-- TAB 2: RIWAYAT TRANSAKSI & INVOICE -->
       <section id="tab-riwayat" class="tab-pane hidden space-y-3">
         <div class="bg-white p-4 rounded-2xl shadow-sm space-y-2.5">
           <div class="flex justify-between items-center">
@@ -128,7 +128,12 @@
       <!-- TAB 3: SHIFT -->
       <section id="tab-shift" class="tab-pane hidden space-y-3">
         <div class="bg-white p-4 rounded-2xl shadow-sm space-y-3">
-          <h2 class="font-bold text-base">Manajemen Shift Kasir</h2>
+          <div class="flex justify-between items-center">
+            <h2 id="shift-title" class="font-bold text-base">Manajemen Shift Kasir</h2>
+            <button id="btn-refresh-shift" onclick="App.loadOwnerOpenShifts()" class="hidden text-xs bg-teal-700 text-white px-3 py-1.5 rounded-lg font-semibold">
+              🔄 Refresh
+            </button>
+          </div>
           <div id="shift-content"></div>
         </div>
       </section>
@@ -262,7 +267,7 @@
     </div>
   </div>
 
-  <!-- MODAL PREVIEW INVOICE & CETAK ULANG (BARU) -->
+  <!-- MODAL PREVIEW INVOICE & CETAK ULANG -->
   <div id="modal-invoice" class="hidden fixed inset-0 bg-black/50 z-30 flex items-end sm:items-center justify-center">
     <div class="bg-white w-full max-w-sm rounded-t-2xl sm:rounded-2xl p-4 max-h-[90vh] overflow-y-auto space-y-3">
       <div class="flex justify-between items-center border-b pb-2">
