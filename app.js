@@ -14,13 +14,44 @@ const App = {
     selectedTrx: null
   },
 
+  // --- HELPER WAKTU LOKAL (WIB / SESUAI PERANGKAT) ---
+  getLocalDate(d = new Date()) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  },
+
+  getLocalTime(d = new Date()) {
+    const h = String(d.getHours()).padStart(2, '0');
+    const m = String(d.getMinutes()).padStart(2, '0');
+    const s = String(d.getSeconds()).padStart(2, '0');
+    return `${h}:${m}:${s}`;
+  },
+
+  getLocalDateTime(d = new Date()) {
+    return `${this.getLocalDate(d)} ${this.getLocalTime(d)}`;
+  },
+
+  formatDisplayTime(val) {
+    if (!val) return '-';
+    const s = String(val);
+    // Jika format lama berupa ISO UTC (berakhiran Z), konversi ke jam lokal
+    if (s.includes('T') && s.endsWith('Z')) {
+      const d = new Date(s);
+      if (!isNaN(d.getTime())) return this.getLocalTime(d);
+    }
+    if (s.length >= 19) return s.slice(11, 19);
+    return s;
+  },
+
   async init() {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
     await LocalDB.init();
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = this.getLocalDate();
     document.getElementById('lap-tanggal').value = today;
     document.getElementById('lap-bulan').value = today.slice(0, 7);
     document.getElementById('riw-tanggal').value = today;
@@ -96,9 +127,14 @@ const App = {
     document.getElementById('hdr-user').textContent = `${u.nama_lengkap} (${u.role})`;
 
     if (u.role === 'OWNER') {
+      // Owner: sembunyikan Kasir & Pecah Karung, tampilkan Master & filter cabang
+      document.getElementById('nav-kasir').classList.add('hidden');
+      document.getElementById('nav-konversi').classList.add('hidden');
       document.getElementById('nav-master').classList.remove('hidden');
       document.getElementById('lap-cabang').classList.remove('hidden');
       document.getElementById('riw-cabang').classList.remove('hidden');
+      document.getElementById('shift-title').textContent = 'Monitoring Shift Sedang OPEN (Semua Cabang)';
+      document.getElementById('btn-refresh-shift').classList.remove('hidden');
     }
 
     this.state.produk = (await LocalDB.getKV('produk')) || [];
@@ -106,10 +142,17 @@ const App = {
     this.state.activeShift = (await LocalDB.getKV('activeShift')) || null;
 
     this.renderProduk();
-    this.renderShift();
     this.renderKonversiOptions();
     this.renderMasterProduk();
     this.updateSyncBadge();
+
+    // Halaman awal: OWNER -> Shift, KASIR -> Kasir
+    if (u.role === 'OWNER') {
+      this.switchTab('shift');
+    } else {
+      this.renderShift();
+      this.switchTab('kasir');
+    }
 
     if (navigator.onLine) {
       this.checkAndRefreshMaster();
@@ -155,10 +198,15 @@ const App = {
       b.classList.toggle('text-slate-500', !active);
     });
     if (tab === 'riwayat') this.renderRiwayatLokal();
+    if (tab === 'shift') {
+      if (this.state.user?.role === 'OWNER') this.loadOwnerOpenShifts();
+      else this.renderShift();
+    }
   },
 
   // --- KASIR ---
   renderProduk() {
+    if (this.state.user?.role === 'OWNER') return;
     const q = (document.getElementById('search-produk').value || '').toLowerCase();
     const list = this.state.produk.filter(p =>
       p.status === 'AKTIF' &&
@@ -284,8 +332,8 @@ const App = {
     }
 
     const now = new Date();
-    const tgl = now.toISOString().slice(0, 10);
-    const wkt = now.toTimeString().slice(0, 8);
+    const tgl = this.getLocalDate(now);
+    const wkt = this.getLocalTime(now);
     const cbg = this.state.user.kode_cabang === 'ALL' ? 'CBG1' : this.state.user.kode_cabang;
     const rand = Math.random().toString(36).substring(2, 5).toUpperCase();
     const idTrx = `${cbg}-${tgl.replace(/-/g, '')}-${wkt.replace(/:/g, '')}-${rand}`;
@@ -311,7 +359,6 @@ const App = {
       cabang_info: this.state.cabang
     };
 
-    // Simpan ke antrean sync DAN riwayat lokal (agar bisa dilihat & dicetak ulang)
     await LocalDB.put('queue_trx', trx);
     await LocalDB.put('history_trx', trx);
 
@@ -337,7 +384,7 @@ const App = {
     if (navigator.onLine) this.syncNow();
   },
 
-  // --- RIWAYAT & CETAK ULANG INVOICE (BARU) ---
+  // --- RIWAYAT & CETAK ULANG INVOICE ---
   async renderRiwayatLokal() {
     const badge = document.getElementById('riw-source-badge');
     badge.textContent = 'Lokal (Offline)';
@@ -447,8 +494,56 @@ const App = {
     }
   },
 
-  // --- SHIFT ---
+  // --- SHIFT (KASIR & MONITORING OWNER) ---
+  async loadOwnerOpenShifts() {
+    const el = document.getElementById('shift-content');
+    if (!navigator.onLine) {
+      el.innerHTML = '<div class="text-xs text-amber-700 bg-amber-50 p-3 rounded-xl">Koneksi internet dibutuhkan untuk memantau shift cabang.</div>';
+      return;
+    }
+
+    el.innerHTML = '<div class="text-center text-xs py-6 text-slate-400">Memuat shift yang sedang OPEN...</div>';
+    try {
+      const res = await this.apiCall('getOpenShifts');
+      if (res.status !== 'ok') {
+        el.innerHTML = `<div class="text-xs text-red-600">${res.message}</div>`;
+        return;
+      }
+
+      const list = res.data || [];
+      if (!list.length) {
+        el.innerHTML = '<div class="text-center text-xs py-6 text-slate-400">Saat ini tidak ada shift yang sedang OPEN di seluruh cabang.</div>';
+        return;
+      }
+
+      el.innerHTML = `<div class="space-y-3">` + list.map(sh => {
+        const ekspektasiTunai = sh.modal_awal + sh.omzet_tunai;
+        return `
+          <div class="bg-teal-50 border border-teal-200 p-3 rounded-xl text-xs space-y-1">
+            <div class="flex justify-between items-center">
+              <span class="font-bold text-teal-900 text-sm">${sh.nama_cabang}</span>
+              <span class="bg-emerald-600 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">OPEN</span>
+            </div>
+            <div class="text-slate-600 font-semibold">${sh.shift_id}</div>
+            <div class="text-slate-500">Kasir: <b>${sh.kasir}</b> • Tgl: ${sh.tanggal} • Buka: <b>${this.formatDisplayTime(sh.waktu_buka)}</b></div>
+            <div class="grid grid-cols-2 gap-1 pt-2 border-t border-teal-200 mt-2">
+              <span>Modal Awal:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.modal_awal)}</span>
+              <span>Omzet Tunai:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_tunai)}</span>
+              <span>Omzet QRIS:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_qris)}</span>
+              <span>Omzet Transfer:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_transfer)}</span>
+              <span class="font-bold">Total Omzet (${sh.jumlah_trx} trx):</span><span class="text-right font-bold text-teal-800">Rp ${ThermalPrinter.formatRp(sh.total_omzet)}</span>
+              <span class="font-bold">Ekspektasi Tunai Laci:</span><span class="text-right font-bold">Rp ${ThermalPrinter.formatRp(ekspektasiTunai)}</span>
+            </div>
+          </div>
+        `;
+      }).join('') + `</div>`;
+    } catch (e) {
+      el.innerHTML = `<div class="text-xs text-red-600">Gagal memuat: ${e.message}</div>`;
+    }
+  },
+
   renderShift() {
+    if (this.state.user?.role === 'OWNER') return;
     const el = document.getElementById('shift-content');
     const sh = this.state.activeShift;
     if (!sh) {
@@ -464,7 +559,7 @@ const App = {
         <div class="space-y-2 text-xs">
           <div class="bg-teal-50 p-3 rounded-xl space-y-1">
             <div class="font-bold text-teal-800">${sh.shift_id} (${sh.status})</div>
-            <div>Kasir: <b>${sh.kasir}</b> • Buka: ${sh.waktu_buka.slice(11, 19)}</div>
+            <div>Kasir: <b>${sh.kasir}</b> • Buka: <b>${this.formatDisplayTime(sh.waktu_buka)}</b></div>
             <div class="grid grid-cols-2 gap-1 pt-2 border-t mt-2">
               <span>Modal Awal:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.modal_awal)}</span>
               <span>Omzet Tunai:</span><span class="text-right font-semibold">Rp ${ThermalPrinter.formatRp(sh.omzet_tunai)}</span>
@@ -483,12 +578,14 @@ const App = {
 
   async openShift() {
     const now = new Date();
+    const tgl = this.getLocalDate(now);
+    const wkt = this.getLocalTime(now);
     const cbg = this.state.user.kode_cabang === 'ALL' ? 'CBG1' : this.state.user.kode_cabang;
     const sh = {
-      shift_id: `SHF-${cbg}-${now.toISOString().slice(2, 10).replace(/-/g, '')}-${now.toTimeString().slice(0, 5).replace(':', '')}`,
-      tanggal: now.toISOString().slice(0, 10),
+      shift_id: `SHF-${cbg}-${tgl.slice(2).replace(/-/g, '')}-${wkt.slice(0, 5).replace(':', '')}`,
+      tanggal: tgl,
       kasir: this.state.user.nama_lengkap,
-      waktu_buka: now.toISOString(),
+      waktu_buka: this.getLocalDateTime(now),
       waktu_tutup: '',
       modal_awal: Number(document.getElementById('shf-modal').value) || 0,
       omzet_tunai: 0, omzet_qris: 0, omzet_transfer: 0,
@@ -510,7 +607,7 @@ const App = {
     const fisik = Number(document.getElementById('shf-fisik').value) || 0;
     sh.tunai_fisik = fisik;
     sh.selisih_tunai = fisik - (sh.modal_awal + sh.omzet_tunai);
-    sh.waktu_tutup = new Date().toISOString();
+    sh.waktu_tutup = this.getLocalDateTime(new Date());
     sh.status = 'CLOSED';
     sh.catatan = document.getElementById('shf-catatan').value || '';
 
@@ -557,8 +654,8 @@ const App = {
 
     const log = {
       id_log: `LOG-${cbg}-${Date.now()}`,
-      tanggal: now.toISOString().slice(0, 10),
-      waktu: now.toTimeString().slice(0, 8),
+      tanggal: this.getLocalDate(now),
+      waktu: this.getLocalTime(now),
       kasir: this.state.user.nama_lengkap,
       kode_produk_asal: k.kode_produk_asal,
       nama_produk_asal: pAsal ? pAsal.nama_produk : k.kode_produk_asal,
@@ -576,11 +673,16 @@ const App = {
     alert('Log konversi tersimpan!');
   },
 
-  // --- LAPORAN ---
+  // --- LAPORAN (DENGAN DRILL-DOWN RINCIAN PER SHIFT) ---
   toggleLapInput() {
     const tipe = document.getElementById('lap-tipe').value;
     document.getElementById('lap-tanggal').classList.toggle('hidden', tipe === 'bulanan');
     document.getElementById('lap-bulan').classList.toggle('hidden', tipe !== 'bulanan');
+  },
+
+  toggleLapShiftDetail(idx) {
+    const box = document.getElementById(`lap-shift-detail-${idx}`);
+    if (box) box.classList.toggle('hidden');
   },
 
   async loadLaporan() {
@@ -599,7 +701,7 @@ const App = {
       el.innerHTML = res.data.map(s => `
         <div class="bg-white p-3 rounded-xl shadow-sm text-xs space-y-1">
           <div class="flex justify-between font-bold"><span>${s.nama_cabang} • ${s.kasir}</span><span class="text-teal-700">${s.status}</span></div>
-          <div class="text-slate-400">${s.shift_id} (${s.tanggal})</div>
+          <div class="text-slate-400">${s.shift_id} (${s.tanggal} • ${this.formatDisplayTime(s.waktu_buka)} - ${this.formatDisplayTime(s.waktu_tutup)})</div>
           <div class="grid grid-cols-3 gap-1 pt-1 border-t">
             <div>Tunai: <b>${ThermalPrinter.formatRp(s.omzet_tunai)}</b></div>
             <div>QRIS: <b>${ThermalPrinter.formatRp(s.omzet_qris)}</b></div>
@@ -612,17 +714,51 @@ const App = {
         </div>
       `).join('') || '<div class="text-center text-xs py-6 text-slate-400">Tidak ada data shift</div>';
     } else {
-      el.innerHTML = res.data.map(r => `
-        <div class="bg-white p-3 rounded-xl shadow-sm text-xs space-y-1">
-          <div class="flex justify-between font-bold text-sm"><span>${r.nama_cabang}</span><span class="text-teal-700">Rp ${ThermalPrinter.formatRp(r.total_omzet)}</span></div>
-          <div class="text-slate-400">Periode: ${r.periode} • ${r.jumlah_trx} transaksi</div>
-          <div class="grid grid-cols-3 gap-1 pt-1 border-t">
-            <div>Tunai: <b>${ThermalPrinter.formatRp(r.omzet_tunai)}</b></div>
-            <div>QRIS: <b>${ThermalPrinter.formatRp(r.omzet_qris)}</b></div>
-            <div>Transfer: <b>${ThermalPrinter.formatRp(r.omzet_transfer)}</b></div>
+      el.innerHTML = res.data.map((r, idx) => {
+        const shifts = r.shifts || [];
+        const shiftHtml = shifts.length
+          ? shifts.map(s => `
+              <div class="bg-slate-50 border rounded-lg p-2.5 text-[11px] space-y-1">
+                <div class="flex justify-between font-bold text-slate-700">
+                  <span>${s.shift_id} • ${s.kasir}</span>
+                  <span class="${s.status === 'OPEN' ? 'text-emerald-600' : 'text-slate-500'}">${s.status}</span>
+                </div>
+                <div class="text-[10px] text-slate-400">${s.tanggal} • Buka: ${this.formatDisplayTime(s.waktu_buka)} • Tutup: ${this.formatDisplayTime(s.waktu_tutup)}</div>
+                <div class="grid grid-cols-3 gap-1 pt-1 border-t">
+                  <div>Tunai: <b>${ThermalPrinter.formatRp(s.omzet_tunai)}</b></div>
+                  <div>QRIS: <b>${ThermalPrinter.formatRp(s.omzet_qris)}</b></div>
+                  <div>Trf: <b>${ThermalPrinter.formatRp(s.omzet_transfer)}</b></div>
+                </div>
+                <div class="flex justify-between pt-1 border-t font-bold text-teal-800">
+                  <span>Omzet Shift (${s.jumlah_trx} trx)</span>
+                  <span>Rp ${ThermalPrinter.formatRp(s.total_omzet)}</span>
+                </div>
+              </div>
+            `).join('')
+          : '<div class="text-[11px] text-slate-400 italic py-1">Tidak ada rincian shift pada periode ini.</div>';
+
+        return `
+          <div onclick="App.toggleLapShiftDetail(${idx})" class="bg-white p-3 rounded-xl shadow-sm text-xs space-y-1 cursor-pointer border hover:border-teal-500 transition">
+            <div class="flex justify-between font-bold text-sm">
+              <span>${r.nama_cabang}</span>
+              <span class="text-teal-700">Rp ${ThermalPrinter.formatRp(r.total_omzet)}</span>
+            </div>
+            <div class="flex justify-between text-slate-400 text-[11px]">
+              <span>Periode: ${r.periode} • ${r.jumlah_trx} transaksi</span>
+              <span class="text-teal-700 font-semibold">${shifts.length} shift ▾</span>
+            </div>
+            <div class="grid grid-cols-3 gap-1 pt-1 border-t">
+              <div>Tunai: <b>${ThermalPrinter.formatRp(r.omzet_tunai)}</b></div>
+              <div>QRIS: <b>${ThermalPrinter.formatRp(r.omzet_qris)}</b></div>
+              <div>Transfer: <b>${ThermalPrinter.formatRp(r.omzet_transfer)}</b></div>
+            </div>
+            <div id="lap-shift-detail-${idx}" class="hidden pt-2 mt-2 border-t space-y-2" onclick="event.stopPropagation()">
+              <div class="text-[11px] font-bold text-slate-600">Rincian Omzet per Shift:</div>
+              ${shiftHtml}
+            </div>
           </div>
-        </div>
-      `).join('') || '<div class="text-center text-xs py-6 text-slate-400">Tidak ada data</div>';
+        `;
+      }).join('') || '<div class="text-center text-xs py-6 text-slate-400">Tidak ada data</div>';
     }
   },
 
